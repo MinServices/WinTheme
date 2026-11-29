@@ -2,17 +2,31 @@
 
 import React, { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
+import {
+  PreviewSlot,
+  WallpaperMediaPreviewModal,
+} from "@/components/themes/WallpaperMediaPreviewModal";
+import {
+  DesktopWallpaperFallback,
+  PreviewMediaType,
+  detectWallpaperMediaType,
+  extractFileName,
+} from "@/components/themes/wallpaperMediaShared";
 import { useWinTheme } from "@/lib/WinThemeProvider";
 import { winThemeBridge } from "@/lib/tauriBridge";
 import { ThemeMode, WallpaperFitStyle } from "@/types/wintheme";
 
-const previewCache = new Map<string, string | null>();
-const VIDEO_EXT_RE = /\.(mp4|webm|mov|mkv)$/i;
-const GIF_EXT_RE = /\.(gif|webp)$/i;
+export {
+  DesktopWallpaperFallback,
+  detectWallpaperMediaType,
+  extractFileName,
+  type PreviewMediaType,
+};
 
-export type PreviewMediaType = "video" | "gif" | "image";
+const previewCache = new Map<string, string | null>();
 
 interface WallpaperPreviewThumbProps {
+  themeName?: string;
   wallpaperPath: string;
   nightWallpaperPath?: string;
   accentColorHex: string;
@@ -20,21 +34,8 @@ interface WallpaperPreviewThumbProps {
   fitStyle?: WallpaperFitStyle;
   isSlideshow?: boolean;
   heightClass?: string;
+  enablePreviewModal?: boolean;
   children?: React.ReactNode;
-}
-
-export function detectWallpaperMediaType(filePath: string): PreviewMediaType {
-  const clean = filePath.trim();
-  if (VIDEO_EXT_RE.test(clean)) return "video";
-  if (GIF_EXT_RE.test(clean)) return "gif";
-  return "image";
-}
-
-function extractFileName(filePath: string): string {
-  const trimmed = filePath.trim();
-  if (!trimmed) return "";
-  const parts = trimmed.split(/[\\/]+/);
-  return parts[parts.length - 1] || trimmed;
 }
 
 function useWallpaperDataUrl(rawPath: string): string | null {
@@ -78,75 +79,6 @@ function useWallpaperDataUrl(rawPath: string): string | null {
 
   return dataUrl;
 }
-
-const DesktopWallpaperFallback: React.FC<{
-  mode: ThemeMode;
-  accentColorHex: string;
-}> = ({ mode, accentColorHex }) => {
-  const isLight = mode === "light";
-  const bgStyle: React.CSSProperties = {
-    background: isLight
-      ? `radial-gradient(circle at 28% 28%, ${accentColorHex}55, transparent 60%), linear-gradient(135deg, #e0f2fe 0%, #f1f5f9 52%, ${accentColorHex}38 100%)`
-      : `radial-gradient(circle at 72% 28%, ${accentColorHex}55, transparent 62%), linear-gradient(135deg, #0b1120 0%, #172554 54%, ${accentColorHex}35 100%)`,
-  };
-
-  return (
-    <div
-      className="relative flex h-full w-full items-center justify-center overflow-hidden p-3"
-      style={bgStyle}
-    >
-      <div
-        className={`flex h-[64%] w-[62%] flex-col justify-between rounded-md border p-1.5 shadow-sm ${
-          isLight
-            ? "border-slate-900/15 bg-white/80"
-            : "border-white/15 bg-slate-900/75"
-        }`}
-      >
-        <div className="flex items-center gap-1">
-          <span
-            className="size-1.5 rounded-full"
-            style={{ backgroundColor: accentColorHex }}
-          />
-          <span
-            className={`h-1.5 w-10 rounded-full ${
-              isLight ? "bg-slate-900/20" : "bg-white/25"
-            }`}
-          />
-        </div>
-        <div className="space-y-1">
-          <div
-            className={`h-1.5 w-full rounded ${
-              isLight ? "bg-slate-900/10" : "bg-white/15"
-            }`}
-          />
-          <div
-            className={`h-1.5 w-3/4 rounded ${
-              isLight ? "bg-slate-900/10" : "bg-white/10"
-            }`}
-          />
-        </div>
-      </div>
-
-      <div
-        className={`absolute inset-x-0 bottom-0 flex h-3.5 items-center justify-center gap-1.5 border-t px-2 ${
-          isLight
-            ? "border-slate-900/10 bg-white/75"
-            : "border-white/10 bg-slate-950/75"
-        }`}
-      >
-        <span
-          className="size-1.5 rounded-xs"
-          style={{ backgroundColor: accentColorHex }}
-        />
-        <span
-          className={`h-1 w-4 rounded-full ${
-            isLight ? "bg-slate-900/25" : "bg-white/30"
-          }`}
-        />
-      </div>
-    </div>
-  );
-};
 
 function resolveObjectFitClass(fitStyle?: WallpaperFitStyle): string {
   if (fitStyle === "fit") return "object-contain bg-slate-950/90";
@@ -196,6 +128,7 @@ const MediaPreviewStage: React.FC<{
 };
 
 export const WallpaperPreviewThumb: React.FC<WallpaperPreviewThumbProps> = ({
+  themeName,
   wallpaperPath,
   nightWallpaperPath = "",
   accentColorHex,
@@ -203,9 +136,13 @@ export const WallpaperPreviewThumb: React.FC<WallpaperPreviewThumbProps> = ({
   fitStyle = "fill",
   isSlideshow = false,
   heightClass = "h-36",
+  enablePreviewModal = true,
   children,
 }) => {
   const { t } = useWinTheme();
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewSlot, setPreviewSlot] = useState<PreviewSlot>("day");
+
   const primaryTrimmed = wallpaperPath.trim();
   const nightTrimmed = nightWallpaperPath.trim();
   const hasDistinctNight =
@@ -225,98 +162,165 @@ export const WallpaperPreviewThumb: React.FC<WallpaperPreviewThumbProps> = ({
   const footerTitle = hasDistinctNight
     ? `${primaryFile || t("overview.noWallpaper")} / ${nightFile}`
     : primaryFile;
+  const canPreview =
+    enablePreviewModal && (primaryTrimmed.length > 0 || nightTrimmed.length > 0);
+
+  const openPreview = (slot: PreviewSlot) => {
+    if (!canPreview) return;
+    setPreviewSlot(slot);
+    setPreviewOpen(true);
+  };
+
+  const handleThumbKeyDown = (e: React.KeyboardEvent, slot: PreviewSlot) => {
+    if (!canPreview) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openPreview(slot);
+    }
+  };
 
   return (
-    <div
-      className={`group relative w-full overflow-hidden border-b border-border/70 bg-background/60 ${heightClass}`}
-      title={hasDistinctNight ? `${primaryTrimmed} | ${nightTrimmed}` : primaryTrimmed}
-    >
-      {hasDistinctNight ? (
-        <div className="grid h-full w-full grid-cols-2">
-          <div className="relative h-full w-full overflow-hidden border-r border-white/20">
+    <>
+      <div
+        className={`group relative w-full overflow-hidden border-b border-border/70 bg-background/60 ${heightClass}`}
+        title={canPreview ? t("tooltip.previewMedia") : undefined}
+      >
+        {hasDistinctNight ? (
+          <div className="grid h-full w-full grid-cols-2">
+            <div
+              role={canPreview ? "button" : undefined}
+              tabIndex={canPreview ? 0 : undefined}
+              onClick={canPreview ? () => openPreview("day") : undefined}
+              onKeyDown={canPreview ? (e) => handleThumbKeyDown(e, "day") : undefined}
+              className={`relative h-full w-full overflow-hidden border-r border-white/20 ${
+                canPreview ? "cursor-zoom-in" : ""
+              }`}
+            >
+              <MediaPreviewStage
+                url={primaryUrl}
+                filePath={primaryTrimmed}
+                altText={primaryFile || t("customThemes.dayBadge")}
+                fallbackMode="light"
+                accentColorHex={accentColorHex}
+                fitStyle={fitStyle}
+              />
+              <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                <Icon icon="lucide:sun" className="size-2.5" />
+                <span>{t("customThemes.dayBadge")}</span>
+              </span>
+            </div>
+
+            <div
+              role={canPreview ? "button" : undefined}
+              tabIndex={canPreview ? 0 : undefined}
+              onClick={canPreview ? () => openPreview("night") : undefined}
+              onKeyDown={canPreview ? (e) => handleThumbKeyDown(e, "night") : undefined}
+              className={`relative h-full w-full overflow-hidden ${
+                canPreview ? "cursor-zoom-in" : ""
+              }`}
+            >
+              <MediaPreviewStage
+                url={nightUrl}
+                filePath={nightTrimmed}
+                altText={nightFile || t("customThemes.nightBadge")}
+                fallbackMode="dark"
+                accentColorHex={accentColorHex}
+                fitStyle={fitStyle}
+              />
+              <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+                <Icon icon="lucide:moon" className="size-2.5" />
+                <span>{t("customThemes.nightBadge")}</span>
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div
+            role={canPreview ? "button" : undefined}
+            tabIndex={canPreview ? 0 : undefined}
+            onClick={canPreview ? () => openPreview("day") : undefined}
+            onKeyDown={canPreview ? (e) => handleThumbKeyDown(e, "day") : undefined}
+            className={`h-full w-full ${canPreview ? "cursor-zoom-in" : ""}`}
+          >
             <MediaPreviewStage
               url={primaryUrl}
               filePath={primaryTrimmed}
-              altText={primaryFile || t("customThemes.dayBadge")}
-              fallbackMode="light"
+              altText={primaryFile || "Wallpaper"}
+              fallbackMode={mode}
               accentColorHex={accentColorHex}
               fitStyle={fitStyle}
             />
-            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-              <Icon icon="lucide:sun" className="size-2.5" />
-              <span>{t("customThemes.dayBadge")}</span>
+          </div>
+        )}
+
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-12 bg-gradient-to-b from-black/45 to-transparent" />
+
+        {canPreview && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-slate-950/75 px-3 py-1 text-[11px] font-semibold text-white shadow-md">
+              <Icon icon="lucide:zoom-in" className="size-3.5" />
+              <span>{t("previewModal.title")}</span>
             </span>
           </div>
+        )}
 
-          <div className="relative h-full w-full overflow-hidden">
-            <MediaPreviewStage
-              url={nightUrl}
-              filePath={nightTrimmed}
-              altText={nightFile || t("customThemes.nightBadge")}
-              fallbackMode="dark"
-              accentColorHex={accentColorHex}
-              fitStyle={fitStyle}
-            />
-            <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
-              <Icon icon="lucide:moon" className="size-2.5" />
-              <span>{t("customThemes.nightBadge")}</span>
-            </span>
-          </div>
-        </div>
-      ) : (
-        <MediaPreviewStage
-          url={primaryUrl}
-          filePath={primaryTrimmed}
-          altText={primaryFile || "Wallpaper"}
-          fallbackMode={mode}
-          accentColorHex={accentColorHex}
-          fitStyle={fitStyle}
-        />
-      )}
+        {children}
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-12 bg-gradient-to-b from-black/45 to-transparent" />
+        {footerTitle && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3 pb-1.5 pt-4 text-[10.5px] font-medium text-white/95">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Icon
+                icon={
+                  hasVideo
+                    ? "lucide:play"
+                    : isSlideshow
+                      ? "lucide:layers"
+                      : hasGif
+                        ? "lucide:sparkles"
+                        : "lucide:image"
+                }
+                className="size-3 shrink-0 text-white/85"
+              />
+              <span className="truncate font-mono">{footerTitle}</span>
+            </div>
 
-      {children}
-
-      {footerTitle && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3 pb-1.5 pt-4 text-[10.5px] font-medium text-white/95">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Icon
-              icon={
-                hasVideo
-                  ? "lucide:play"
-                  : isSlideshow
-                    ? "lucide:layers"
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-white/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider text-white">
+              <Icon
+                icon={
+                  hasVideo
+                    ? "lucide:play"
                     : hasGif
                       ? "lucide:sparkles"
                       : "lucide:image"
-              }
-              className="size-3 shrink-0 text-white/85"
-            />
-            <span className="truncate font-mono">{footerTitle}</span>
-          </div>
-
-          <span className="inline-flex shrink-0 items-center gap-1 rounded bg-white/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider text-white">
-            <Icon
-              icon={
-                hasVideo
-                  ? "lucide:play"
+                }
+                className="size-2.5"
+              />
+              <span>
+                {hasVideo
+                  ? t("customThemes.videoBadge")
                   : hasGif
-                    ? "lucide:sparkles"
-                    : "lucide:image"
-              }
-              className="size-2.5"
-            />
-            <span>
-              {hasVideo
-                ? t("customThemes.videoBadge")
-                : hasGif
-                  ? t("customThemes.gifBadge")
-                  : t("customThemes.imageBadge")}
+                    ? t("customThemes.gifBadge")
+                    : t("customThemes.imageBadge")}
+              </span>
             </span>
-          </span>
-        </div>
+          </div>
+        )}
+      </div>
+
+      {canPreview && (
+        <WallpaperMediaPreviewModal
+          open={previewOpen}
+          onOpenChange={setPreviewOpen}
+          themeName={themeName}
+          primaryPath={primaryTrimmed}
+          primaryUrl={primaryUrl}
+          nightPath={nightTrimmed}
+          nightUrl={nightUrl}
+          hasDistinctNight={hasDistinctNight}
+          initialSlot={previewSlot}
+          mode={mode}
+          accentColorHex={accentColorHex}
+        />
       )}
-    </div>
+    </>
   );
 };

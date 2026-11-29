@@ -91,3 +91,19 @@ fn skips_transition_while_paused_or_already_matching() {
         TransitionDecision::NoChange
     );
 }
+
+#[test]
+fn forces_transition_when_wallpaper_is_out_of_sync_even_if_polarity_matches() {
+    let cfg = AutoSwitchConfig {
+        enabled: true,
+        mode: AutoSwitchMode::SunsetSunrise,
+        ..Default::default()
+    };
+    let dark_live = sample_appearance(false, false, false);
+    let dark_solar = sample_solar(ThemeMode::Dark);
+
+    assert_eq!(
+        evaluate_transition_decision(&cfg, &dark_solar, &dark_live, 1_000, true),
+        TransitionDecision::SwitchTo(ThemeMode::Dark)
+    );
+}

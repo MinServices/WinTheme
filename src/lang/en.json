@@ -312,7 +312,17 @@
     "saveAppSettings": "Save settings",
     "captureSnapshot": "Back up current Windows appearance",
     "checkUpdateNow": "Check for new release",
-    "installUpdateNow": "Download and install update"
+    "installUpdateNow": "Download and install update",
+    "previewMedia": "Preview & zoom media"
+  },
+  "previewModal": {
+    "title": "Media Preview",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "resetZoom": "Reset 100%",
+    "playVideo": "Play",
+    "pauseVideo": "Pause",
+    "zoomHint": "Scroll to zoom · Drag to pan · Double-click to toggle 200%"
   },
   "error": {
     "operationFailed": "Operation failed: {{detail}}"

@@ -372,6 +372,7 @@ export const CustomThemesView: React.FC = () => {
               className="flex flex-col overflow-hidden border-border/80 bg-card/90 transition-colors hover:border-primary/45"
             >
               <WallpaperPreviewThumb
+                themeName={item.name}
                 wallpaperPath={item.dayWallpaperPath || item.nightWallpaperPath}
                 nightWallpaperPath={
                   item.dayWallpaperPath && item.nightWallpaperPath

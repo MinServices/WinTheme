@@ -312,7 +312,17 @@
     "saveAppSettings": "Lưu cài đặt hệ thống",
     "captureSnapshot": "Sao lưu giao diện Windows hiện tại",
     "checkUpdateNow": "Kiểm tra phiên bản mới",
-    "installUpdateNow": "Tải và cài đặt bản cập nhật"
+    "installUpdateNow": "Tải và cài đặt bản cập nhật",
+    "previewMedia": "Xem trước & thu phóng hình nền"
+  },
+  "previewModal": {
+    "title": "Xem trước hình nền",
+    "zoomIn": "Phóng to",
+    "zoomOut": "Thu nhỏ",
+    "resetZoom": "Đặt lại 100%",
+    "playVideo": "Phát",
+    "pauseVideo": "Tạm dừng",
+    "zoomHint": "Cuộn chuột để thu phóng · Kéo giữ để di chuyển · Nhấp đúp để phóng 200%"
   },
   "error": {
     "operationFailed": "Thao tác thất bại: {{detail}}"

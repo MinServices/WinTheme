@@ -234,6 +234,7 @@ export const SystemThemesView: React.FC = () => {
               }`}
             >
               <WallpaperPreviewThumb
+                themeName={item.name}
                 wallpaperPath={item.wallpaperPath}
                 accentColorHex={item.accentColorHex}
                 mode={item.systemMode}

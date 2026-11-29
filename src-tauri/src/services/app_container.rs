@@ -270,19 +270,12 @@ impl AppContainer {
         is_manual: bool,
     ) -> Result<AppFullSnapshot, WinThemeError> {
         let previous = self.capture_snapshot_internal("before_quick_mode_switch")?;
-        let spec = PersonalizeWriteSpec {
-            system_mode: mode,
-            app_mode: mode,
-            accent_color_hex: previous.appearance.accent_color_hex.clone(),
-            enable_transparency: previous.appearance.enable_transparency,
-            color_prevalence: previous.appearance.color_prevalence,
-            current_theme_path: None,
-        };
-        apply_spec_with_rollback(&spec, "", WallpaperFitStyle::Fit, &previous)?;
+        let (spec, wallpaper_path, fit_style) = self.resolve_quick_mode_target(mode, &previous)?;
+        self.apply_desktop_theme_spec(&spec, &wallpaper_path, fit_style, &previous)?;
         if is_manual {
             self.record_manual_phase_override();
         }
-        self.build_full_snapshot(false)
+        self.build_full_snapshot(true)
     }
 
     pub fn upsert_custom_theme(
@@ -429,7 +422,7 @@ impl AppContainer {
 
     /// Evaluates auto-switch policy and returns `(did_change_appearance, snapshot)`.
     pub fn evaluate_auto_switch_tick(&self, force: bool) -> Result<(bool, AppFullSnapshot), WinThemeError> {
-        let live = read_live_now();
+        let mut live = read_live_now();
         let (config, manual_override) = {
             let mut guard = self
                 .inner
@@ -437,6 +430,9 @@ impl AppContainer {
                 .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
             if force {
                 guard.manual_override_phase = None;
+            }
+            if !guard.active_live_wallpaper.is_empty() {
+                live.current_wallpaper = guard.active_live_wallpaper.clone();
             }
             let cfg = guard.store.load_schedule()?;
             if !guard.active_live_wallpaper.is_empty() {
@@ -446,8 +442,8 @@ impl AppContainer {
             (cfg, guard.manual_override_phase)
         };
         let solar = compute_solar_schedule(&config, current_local_clock());
+        let battery_forces_dark = config.dark_on_battery_saver && live.on_battery;
         if !force {
-            let battery_forces_dark = config.dark_on_battery_saver && live.on_battery;
             if manual_override == Some(solar.target_phase) && !battery_forces_dark {
                 let snap = self.build_full_snapshot(false)?;
                 return Ok((false, snap));
@@ -456,7 +452,21 @@ impl AppContainer {
                 self.clear_manual_phase_override();
             }
         }
-        let decision = evaluate_transition_decision(&config, &solar, &live, epoch_ms_now(), force);
+        let desired_phase = if battery_forces_dark {
+            ThemeMode::Dark
+        } else {
+            solar.target_phase
+        };
+        let schedule_active = config.enabled && !matches!(config.mode, AutoSwitchMode::Off);
+        let wallpaper_out_of_sync =
+            schedule_active && !self.is_phase_wallpaper_in_sync(&config, desired_phase, &live);
+        let decision = evaluate_transition_decision(
+            &config,
+            &solar,
+            &live,
+            epoch_ms_now(),
+            force || wallpaper_out_of_sync,
+        );
 
         let target_mode = match decision {
             TransitionDecision::SwitchTo(mode) => mode,
@@ -580,6 +590,115 @@ impl AppContainer {
         }
     }
 
+    fn resolve_quick_mode_target(
+        &self,
+        mode: ThemeMode,
+        previous: &AppearanceSnapshot,
+    ) -> Result<(PersonalizeWriteSpec, String, WallpaperFitStyle), WinThemeError> {
+        let (custom_themes, system_themes) = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            (
+                guard.store.list_custom_themes()?,
+                guard.cached_system_themes.clone(),
+            )
+        };
+
+        if let Some(custom_target) =
+            find_matching_custom_pair(&custom_themes, &previous.appearance.current_wallpaper, mode)
+        {
+            return Ok(custom_target);
+        }
+
+        if let Some(builtin_target) = find_matching_builtin_for_mode(
+            &system_themes,
+            &previous.appearance.current_theme_path,
+            mode,
+        ) {
+            return Ok(builtin_target);
+        }
+
+        let fallback_raw = match mode {
+            ThemeMode::Light => "%SystemRoot%\\Web\\Wallpaper\\Windows\\img0.jpg",
+            ThemeMode::Dark => "%SystemRoot%\\Web\\Wallpaper\\Windows\\img19.jpg",
+        };
+        let fallback_expanded = expand_windows_env_vars(fallback_raw);
+        let fallback_wallpaper = if Path::new(&fallback_expanded).is_file() {
+            fallback_expanded
+        } else {
+            String::new()
+        };
+        let spec = PersonalizeWriteSpec {
+            system_mode: mode,
+            app_mode: mode,
+            accent_color_hex: previous.appearance.accent_color_hex.clone(),
+            enable_transparency: previous.appearance.enable_transparency,
+            color_prevalence: previous.appearance.color_prevalence,
+            current_theme_path: None,
+        };
+        Ok((spec, fallback_wallpaper, WallpaperFitStyle::Fill))
+    }
+
+    fn is_phase_wallpaper_in_sync(
+        &self,
+        config: &AutoSwitchConfig,
+        desired: ThemeMode,
+        live: &LiveSystemAppearance,
+    ) -> bool {
+        let target_ref = match desired {
+            ThemeMode::Light => config.preferred_light_theme_id.trim(),
+            ThemeMode::Dark => config.preferred_dark_theme_id.trim(),
+        };
+        let expected_raw = self.expected_wallpaper_for_target(target_ref, desired, live);
+        let expected = expand_windows_env_vars(expected_raw.trim());
+        if expected.is_empty() || !Path::new(&expected).exists() {
+            return true;
+        }
+        live.current_wallpaper.trim().eq_ignore_ascii_case(&expected)
+    }
+
+    fn expected_wallpaper_for_target(
+        &self,
+        target_ref: &str,
+        desired: ThemeMode,
+        live: &LiveSystemAppearance,
+    ) -> String {
+        if let Some(sys_id) = target_ref.strip_prefix("system:") {
+            let Ok(guard) = self.inner.lock() else {
+                return String::new();
+            };
+            return guard
+                .cached_system_themes
+                .iter()
+                .find(|t| t.id == sys_id && !t.is_slideshow)
+                .map(|t| t.wallpaper_path.clone())
+                .unwrap_or_default();
+        }
+        if let Some(custom_id) = target_ref.strip_prefix("custom:") {
+            let Ok(guard) = self.inner.lock() else {
+                return String::new();
+            };
+            return guard
+                .store
+                .get_custom_theme(custom_id)
+                .ok()
+                .flatten()
+                .map(|r| select_custom_wallpaper(&r, desired).to_string())
+                .unwrap_or_default();
+        }
+        let temp_snap = AppearanceSnapshot {
+            snapshot_id: String::new(),
+            created_at: String::new(),
+            reason: "sync_check".to_string(),
+            appearance: live.clone(),
+        };
+        self.resolve_quick_mode_target(desired, &temp_snap)
+            .map(|(_, wp, _)| wp)
+            .unwrap_or_default()
+    }
+
     fn capture_snapshot_internal(&self, reason: &str) -> Result<AppearanceSnapshot, WinThemeError> {
         let mut live = read_live_now();
         let guard = self
@@ -675,6 +794,98 @@ fn sync_active_flag(list: &mut [WindowsBuiltinTheme], active_path: &str) {
         item.is_active = !active_path.is_empty()
             && item.file_path.eq_ignore_ascii_case(active_path.trim());
     }
+}
+
+fn normalize_compare_path(raw: &str) -> String {
+    expand_windows_env_vars(raw.trim()).to_ascii_lowercase()
+}
+
+fn find_matching_custom_pair(
+    custom_themes: &[CustomThemeRecord],
+    current_wallpaper: &str,
+    mode: ThemeMode,
+) -> Option<(PersonalizeWriteSpec, String, WallpaperFitStyle)> {
+    let curr_norm = normalize_compare_path(current_wallpaper);
+    if curr_norm.is_empty() {
+        return None;
+    }
+    let matched = custom_themes.iter().find(|item| {
+        normalize_compare_path(&item.day_wallpaper_path) == curr_norm
+            || normalize_compare_path(&item.night_wallpaper_path) == curr_norm
+    })?;
+    let target_wallpaper = select_custom_wallpaper(matched, mode).trim().to_string();
+    if target_wallpaper.is_empty() {
+        return None;
+    }
+    let spec = PersonalizeWriteSpec {
+        system_mode: mode,
+        app_mode: mode,
+        accent_color_hex: matched.accent_color_hex.clone(),
+        enable_transparency: matched.enable_transparency,
+        color_prevalence: matched.color_prevalence,
+        current_theme_path: None,
+    };
+    Some((spec, target_wallpaper, matched.wallpaper_style))
+}
+
+fn to_builtin_target_tuple(
+    theme: &WindowsBuiltinTheme,
+) -> (PersonalizeWriteSpec, String, WallpaperFitStyle) {
+    let spec = PersonalizeWriteSpec {
+        system_mode: theme.system_mode,
+        app_mode: theme.app_mode,
+        accent_color_hex: theme.accent_color_hex.clone(),
+        enable_transparency: theme.enable_transparency,
+        color_prevalence: theme.color_prevalence,
+        current_theme_path: Some(theme.file_path.clone()),
+    };
+    (spec, theme.wallpaper_path.clone(), theme.wallpaper_style)
+}
+
+fn find_matching_builtin_for_mode(
+    system_themes: &[WindowsBuiltinTheme],
+    current_theme_path: &str,
+    mode: ThemeMode,
+) -> Option<(PersonalizeWriteSpec, String, WallpaperFitStyle)> {
+    let curr_theme_norm = normalize_compare_path(current_theme_path);
+    let user_theme_active = system_themes.iter().any(|item| {
+        matches!(item.category, BuiltinThemeCategory::UserInstalled)
+            && !curr_theme_norm.is_empty()
+            && normalize_compare_path(&item.file_path) == curr_theme_norm
+    });
+
+    if user_theme_active {
+        if let Some(paired) = system_themes.iter().find(|item| {
+            matches!(item.category, BuiltinThemeCategory::UserInstalled)
+                && item.system_mode == mode
+                && !item.file_path.to_ascii_lowercase().ends_with("\\custom.theme")
+                && !item.wallpaper_path.trim().is_empty()
+        }) {
+            return Some(to_builtin_target_tuple(paired));
+        }
+    }
+
+    let default_suffix = match mode {
+        ThemeMode::Light => "\\aero.theme",
+        ThemeMode::Dark => "\\dark.theme",
+    };
+    if let Some(official) = system_themes.iter().find(|item| {
+        matches!(item.category, BuiltinThemeCategory::System)
+            && item.file_path.to_ascii_lowercase().ends_with(default_suffix)
+            && !item.wallpaper_path.trim().is_empty()
+    }) {
+        return Some(to_builtin_target_tuple(official));
+    }
+
+    system_themes
+        .iter()
+        .find(|item| {
+            matches!(item.category, BuiltinThemeCategory::System)
+                && item.system_mode == mode
+                && !item.is_slideshow
+                && !item.wallpaper_path.trim().is_empty()
+        })
+        .map(to_builtin_target_tuple)
 }
 
 fn select_custom_wallpaper(record: &CustomThemeRecord, phase: ThemeMode) -> &str {
