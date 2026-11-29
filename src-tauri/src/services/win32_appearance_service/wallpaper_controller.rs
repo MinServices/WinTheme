@@ -1,0 +1,306 @@
+use std::path::Path;
+
+use crate::domain::theme_models::WallpaperFitStyle;
+use crate::domain::WinThemeError;
+use crate::services::system_theme_service::validate_safe_file_path;
+
+/// Native file dialog filter preset.
+#[derive(Debug, Clone, Copy)]
+pub enum DialogFilterKind {
+    Images,
+    ThemeFiles,
+}
+
+/// Reads the currently active Windows desktop wallpaper path via `SystemParametersInfoW`.
+pub fn read_current_wallpaper_path() -> String {
+    #[cfg(windows)]
+    {
+        read_wallpaper_win32().unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
+/// Applies wallpaper (if non-empty) and broadcasts `ImmersiveColorSet` + `WM_THEMECHANGED` across Windows.
+pub fn apply_wallpaper_and_broadcast(
+    wallpaper_path: &str,
+    fit_style: WallpaperFitStyle,
+) -> Result<(), WinThemeError> {
+    let trimmed = wallpaper_path.trim();
+    if !trimmed.is_empty() {
+        let safe = validate_safe_file_path(Path::new(trimmed))?;
+        if !safe.exists() {
+            return Err(WinThemeError::NotFound(format!(
+                "wallpaper file missing: {}",
+                safe.display()
+            )));
+        }
+        #[cfg(windows)]
+        {
+            write_wallpaper_style_win32(fit_style)?;
+            set_wallpaper_win32(&safe)?;
+        }
+    } else {
+        let _ = fit_style;
+    }
+
+    #[cfg(windows)]
+    broadcast_theme_change_win32();
+
+    Ok(())
+}
+
+/// Launches a `.theme` file through Windows Shell handler (`ShellExecuteW`) for full `.msstyles`/sound packs.
+pub fn launch_native_theme_file(theme_path: &str) -> Result<(), WinThemeError> {
+    let safe = validate_safe_file_path(Path::new(theme_path.trim()))?;
+    if !safe.exists() {
+        return Err(WinThemeError::NotFound(format!(
+            "theme file not found: {}",
+            safe.display()
+        )));
+    }
+    #[cfg(windows)]
+    {
+        shell_open_theme_win32(&safe)?;
+    }
+    Ok(())
+}
+
+/// Opens a native Win32 file picker dialog on Windows (`GetOpenFileNameW`).
+pub fn pick_file_with_dialog(kind: DialogFilterKind) -> Option<String> {
+    #[cfg(windows)]
+    {
+        pick_file_win32(kind)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = kind;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn read_wallpaper_win32() -> Option<String> {
+    use core::ffi::c_void;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+
+    let mut buf = [0u16; 520];
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if ok.is_err() {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let text = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+#[cfg(windows)]
+fn write_wallpaper_style_win32(style: WallpaperFitStyle) -> Result<(), WinThemeError> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    let (style_str, tile_str) = style.to_registry_pair();
+    let subkey: Vec<u16> = "Control Panel\\Desktop\0".encode_utf16().collect();
+    let mut hkey = HKEY::default();
+    let err = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return Err(WinThemeError::Win32(format!(
+            "open Control Panel\\Desktop failed: {}",
+            err.0
+        )));
+    }
+
+    let write_sz = |name: &str, val: &str| {
+        let w_name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let w_val: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
+        let byte_slice =
+            unsafe { std::slice::from_raw_parts(w_val.as_ptr() as *const u8, w_val.len() * 2) };
+        unsafe { RegSetValueExW(hkey, PCWSTR(w_name.as_ptr()), 0, REG_SZ, Some(byte_slice)) }
+    };
+
+    let e1 = write_sz("WallpaperStyle", style_str);
+    let e2 = write_sz("TileWallpaper", tile_str);
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if e1 != ERROR_SUCCESS || e2 != ERROR_SUCCESS {
+        return Err(WinThemeError::Win32(
+            "failed updating WallpaperStyle in Registry".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_wallpaper_win32(path: &Path) -> Result<(), WinThemeError> {
+    use core::ffi::c_void;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
+    };
+
+    let mut wide: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            Some(wide.as_mut_ptr() as *mut c_void),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+    }
+    .map_err(|e| WinThemeError::Win32(format!("SPI_SETDESKWALLPAPER failed: {e}")))
+}
+
+#[cfg(windows)]
+fn broadcast_theme_change_win32() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_DWMCOLORIZATIONCOLORCHANGED,
+        WM_SETTINGCHANGE, WM_THEMECHANGED,
+    };
+
+    let immersive: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+    let policy: Vec<u16> = "WindowsThemeElement\0".encode_utf16().collect();
+
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(immersive.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            1_500,
+            None,
+        );
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(policy.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            1_000,
+            None,
+        );
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_THEMECHANGED,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            1_000,
+            None,
+        );
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_DWMCOLORIZATIONCOLORCHANGED,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            1_000,
+            None,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn shell_open_theme_win32(path: &Path) -> Result<(), WinThemeError> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let _ = path;
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let target_w: Vec<u16> = "ms-settings:personalization-themes\0".encode_utf16().collect();
+
+    let hinst = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(op.as_ptr()),
+            PCWSTR(target_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (hinst.0 as isize) <= 32 {
+        return Err(WinThemeError::Win32(format!(
+            "ShellExecuteW failed with code {}",
+            hinst.0 as isize
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn pick_file_win32(kind: DialogFilterKind) -> Option<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let filter_str = match kind {
+        DialogFilterKind::Images => "Wallpaper Media (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.mp4;*.webm;*.mov;*.mkv)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.mp4;*.webm;*.mov;*.mkv\0Images & GIF (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0Videos (*.mp4;*.webm;*.mov;*.mkv)\0*.mp4;*.webm;*.mov;*.mkv\0All Files\0*.*\0\0",
+        DialogFilterKind::ThemeFiles => "Windows Theme Files\0*.theme\0All Files\0*.*\0\0",
+    };
+    let filter_w: Vec<u16> = filter_str.encode_utf16().collect();
+    let mut file_buf = [0u16; 1024];
+
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter_w.as_ptr()),
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if !ok.as_bool() {
+        return None;
+    }
+    let len = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    let chosen = String::from_utf16_lossy(&file_buf[..len]).trim().to_string();
+    if chosen.is_empty() {
+        None
+    } else {
+        Some(chosen)
+    }
+}

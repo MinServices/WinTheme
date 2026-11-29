@@ -1,0 +1,160 @@
+use std::path::Path;
+
+use crate::domain::theme_models::WallpaperFitStyle;
+
+use super::media_server::{parse_byte_range, LocalMediaServer};
+use super::registry_personalize::{
+    abgr_dword_to_hex, build_accent_palette_bytes, hex_to_abgr_dword, hex_to_argb_dword,
+};
+use super::startup_registry::build_startup_command_value;
+use super::wallpaper_preview::{
+    classify_wallpaper_media, encode_base64_standard, is_live_desktop_media,
+    load_wallpaper_preview_data_url, WallpaperMediaKind,
+};
+use crate::test_support::create_temp_test_dir;
+
+#[test]
+fn converts_hex_to_windows_dwm_byte_orders() {
+    let hex = "#1A73E8";
+    let abgr = hex_to_abgr_dword(hex).expect("valid hex");
+    let argb = hex_to_argb_dword(hex).expect("valid hex");
+
+    assert_eq!(abgr, 0xFFE8_731A);
+    assert_eq!(argb, 0xC41A_73E8);
+    assert_eq!(abgr_dword_to_hex(abgr), "#1A73E8");
+}
+
+#[test]
+fn generates_32_byte_accent_palette_with_opaque_alpha() {
+    let palette = build_accent_palette_bytes("#0078D4").expect("palette");
+    assert_eq!(palette.len(), 32);
+    for swatch_idx in 0..8 {
+        assert_eq!(palette[swatch_idx * 4 + 3], 0xFF);
+    }
+    assert_eq!(palette[12], 0x00);
+    assert_eq!(palette[13], 0x78);
+    assert_eq!(palette[14], 0xD4);
+}
+
+#[test]
+fn formats_startup_registry_command_with_minimized_flag() {
+    let exe = Path::new("C:\\Program Files\\WinTheme\\wintheme.exe");
+    assert_eq!(
+        build_startup_command_value(exe, true),
+        "\"C:\\Program Files\\WinTheme\\wintheme.exe\" --minimized"
+    );
+    assert_eq!(
+        build_startup_command_value(exe, false),
+        "\"C:\\Program Files\\WinTheme\\wintheme.exe\""
+    );
+}
+
+#[test]
+fn maps_wallpaper_fit_styles_roundtrip() {
+    for style in [
+        WallpaperFitStyle::Fill,
+        WallpaperFitStyle::Fit,
+        WallpaperFitStyle::Stretch,
+        WallpaperFitStyle::Tile,
+        WallpaperFitStyle::Center,
+        WallpaperFitStyle::Span,
+    ] {
+        let (ws, tile) = style.to_registry_pair();
+        assert_eq!(WallpaperFitStyle::from_registry_pair(ws, tile), style);
+    }
+}
+
+#[test]
+fn encodes_base64_and_loads_wallpaper_data_url() {
+    assert_eq!(encode_base64_standard(b""), "");
+    assert_eq!(encode_base64_standard(b"f"), "Zg==");
+    assert_eq!(encode_base64_standard(b"foobar"), "Zm9vYmFy");
+
+    let dir = create_temp_test_dir("wallpaper_preview");
+    let png_path = dir.join("sample.png");
+    let dummy_png = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    std::fs::write(&png_path, dummy_png).expect("write dummy png");
+
+    let data_url = load_wallpaper_preview_data_url(&png_path.to_string_lossy())
+        .expect("load preview")
+        .expect("some data url");
+    assert!(data_url.starts_with("data:image/png;base64,"));
+
+    let bad_traversal = dir.join("..\\evil.png");
+    assert!(load_wallpaper_preview_data_url(&bad_traversal.to_string_lossy()).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn classifies_static_animated_and_video_wallpaper_media() {
+    assert_eq!(
+        classify_wallpaper_media(Path::new("wall.jpg")),
+        Some((WallpaperMediaKind::StaticImage, "image/jpeg"))
+    );
+    assert_eq!(
+        classify_wallpaper_media(Path::new("anim.GIF")),
+        Some((WallpaperMediaKind::AnimatedImage, "image/gif"))
+    );
+    assert_eq!(
+        classify_wallpaper_media(Path::new("loop.mp4")),
+        Some((WallpaperMediaKind::Video, "video/mp4"))
+    );
+    assert!(is_live_desktop_media(Path::new("scene.webm")));
+    assert!(is_live_desktop_media(Path::new("anime.gif")));
+    assert!(!is_live_desktop_media(Path::new("photo.jpg")));
+}
+
+#[test]
+fn parses_http_byte_ranges_and_streams_partial_content() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    assert_eq!(parse_byte_range("bytes=0-3", 10), Some((0, 3)));
+    assert_eq!(parse_byte_range("bytes=5-", 10), Some((5, 9)));
+    assert_eq!(parse_byte_range("bytes=-4", 10), Some((6, 9)));
+    assert_eq!(parse_byte_range("bytes=15-20", 10), None);
+
+    let dir = create_temp_test_dir("media_server");
+    let mp4_path = dir.join("clip.mp4");
+    std::fs::write(&mp4_path, b"0123456789ABCDEF").expect("write mock mp4");
+
+    let server = LocalMediaServer::start().expect("start media server");
+    let url = server
+        .register_media_file(&mp4_path.to_string_lossy())
+        .expect("register")
+        .expect("registered url");
+
+    let path_part = url
+        .split_once(&format!("127.0.0.1:{}", server.port()))
+        .map(|(_, rest)| rest)
+        .expect("url path");
+
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port())).expect("connect media");
+    let req = format!(
+        "GET {path_part} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=2-5\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).expect("send range req");
+
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).expect("read range resp");
+    assert!(resp.contains("206 Partial Content"));
+    assert!(resp.contains("Content-Range: bytes 2-5/16"));
+    assert!(resp.ends_with("2345"));
+
+    server.set_active_media(&url, WallpaperMediaKind::Video, WallpaperFitStyle::Fill);
+    server.set_paused(true);
+    let mut state_stream = TcpStream::connect(("127.0.0.1", server.port())).expect("connect state");
+    state_stream
+        .write_all(b"GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .expect("send state req");
+    let mut state_resp = String::new();
+    state_stream
+        .read_to_string(&mut state_resp)
+        .expect("read state resp");
+    assert!(state_resp.contains(r#""active":true"#));
+    assert!(state_resp.contains(r#""paused":true"#));
+    assert!(state_resp.contains(r#""kind":"video""#));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

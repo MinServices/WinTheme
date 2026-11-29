@@ -1,0 +1,677 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::domain::schedule_models::{AutoSwitchConfig, AutoSwitchMode};
+use crate::domain::settings_models::{AppFullSnapshot, AppSettings, SupportedLanguage};
+use crate::domain::theme_models::{
+    AppearanceSnapshot, BuiltinThemeCategory, CustomThemeRecord, CustomThemeUpsertInput,
+    LiveSystemAppearance, ThemeMode, WallpaperFitStyle, WindowsBuiltinTheme,
+};
+use crate::domain::{epoch_ms_now, WinThemeError};
+use crate::services::auto_switch_service::auto_switch_scheduler::{
+    evaluate_transition_decision, TransitionDecision,
+};
+use crate::services::auto_switch_service::context_guard::{
+    is_fullscreen_or_game_active, is_on_battery_power,
+};
+use crate::services::auto_switch_service::solar_calculator::{
+    compute_solar_schedule, current_local_clock,
+};
+use crate::services::custom_theme_service::{default_wintheme_data_dir, CustomThemeStore};
+use crate::services::system_theme_service::{expand_windows_env_vars, scan_windows_themes};
+use crate::services::win32_appearance_service::{
+    apply_live_wallpaper_on_desktop, apply_wallpaper_and_broadcast, classify_wallpaper_media,
+    is_live_desktop_media, launch_native_theme_file, load_wallpaper_preview_data_url,
+    read_current_wallpaper_path, read_cursor_schemes, read_live_appearance_from_registry,
+    read_sound_schemes, read_windows_startup_enabled, stop_live_wallpaper_on_desktop,
+    sync_windows_startup_registry, write_personalize_and_accent, LocalMediaServer,
+    PersonalizeWriteSpec,
+};
+
+const MAX_WALLPAPER_CACHE_ENTRIES: usize = 64;
+
+struct InnerState {
+    store: CustomThemeStore,
+    cached_system_themes: Vec<WindowsBuiltinTheme>,
+    wallpaper_preview_cache: HashMap<String, Option<String>>,
+    media_server: Arc<LocalMediaServer>,
+    active_live_wallpaper: String,
+    last_auto_event_message: String,
+}
+
+/// Thread-safe application service container shared across IPC commands, System Tray, and Tokio Scheduler.
+#[derive(Clone)]
+pub struct AppContainer {
+    inner: Arc<Mutex<InnerState>>,
+    explicit_quit: Arc<AtomicBool>,
+}
+
+impl AppContainer {
+    /// Initializes the application container using `%LOCALAPPDATA%\WinTheme`.
+    pub fn new() -> Result<Self, WinThemeError> {
+        Self::with_data_dir(default_wintheme_data_dir())
+    }
+
+    /// Initializes the application container at an explicit directory (also used by unit tests).
+    pub fn with_data_dir(root_dir: PathBuf) -> Result<Self, WinThemeError> {
+        let store = CustomThemeStore::open(root_dir)?;
+        let mut settings = store.load_settings()?;
+        let live_startup = read_windows_startup_enabled();
+        if settings.start_with_windows != live_startup {
+            settings.start_with_windows = live_startup;
+            let _ = store.save_settings(settings);
+        }
+
+        let live = read_live_now();
+        let system_themes = scan_windows_themes(&live.current_theme_path);
+        let media_server = LocalMediaServer::start()?;
+
+        Ok(Self {
+            inner: Arc::new(Mutex::new(InnerState {
+                store,
+                cached_system_themes: system_themes,
+                wallpaper_preview_cache: HashMap::new(),
+                media_server,
+                active_live_wallpaper: String::new(),
+                last_auto_event_message: String::new(),
+            })),
+            explicit_quit: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub fn shutdown_all(&self) {
+        self.stop_active_live_layer();
+    }
+
+    pub fn should_close_to_tray(&self) -> bool {
+        if self.explicit_quit.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        guard
+            .store
+            .load_settings()
+            .map(|s| s.close_to_tray)
+            .unwrap_or(true)
+    }
+
+    pub fn mark_explicit_quit(&self) {
+        self.explicit_quit.store(true, Ordering::SeqCst);
+    }
+
+    pub fn current_language(&self) -> SupportedLanguage {
+        let Ok(guard) = self.inner.lock() else {
+            return SupportedLanguage::Vi;
+        };
+        guard
+            .store
+            .load_settings()
+            .map(|s| s.language)
+            .unwrap_or(SupportedLanguage::Vi)
+    }
+
+    pub fn current_update_settings(&self) -> (bool, String) {
+        let fallback = (
+            true,
+            crate::domain::settings_models::DEFAULT_GITHUB_RELEASE_URL.to_string(),
+        );
+        let Ok(guard) = self.inner.lock() else {
+            return fallback;
+        };
+        guard
+            .store
+            .load_settings()
+            .map(|s| (s.auto_check_updates, s.update_feed_url))
+            .unwrap_or(fallback)
+    }
+
+    pub fn get_wallpaper_preview(&self, raw_path: &str) -> Result<Option<String>, WinThemeError> {
+        let key = raw_path.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return Ok(None);
+        }
+
+        let (cached, media_server) = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            (
+                guard.wallpaper_preview_cache.get(&key).cloned(),
+                Arc::clone(&guard.media_server),
+            )
+        };
+        if let Some(hit) = cached {
+            return Ok(hit);
+        }
+
+        let expanded = expand_windows_env_vars(raw_path.trim());
+        let loaded = match media_server.register_media_file(&expanded)? {
+            Some(stream_url) => Some(stream_url),
+            None => load_wallpaper_preview_data_url(&expanded)?,
+        };
+
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.wallpaper_preview_cache.len() >= MAX_WALLPAPER_CACHE_ENTRIES {
+                guard.wallpaper_preview_cache.clear();
+            }
+            guard.wallpaper_preview_cache.insert(key, loaded.clone());
+        }
+        Ok(loaded)
+    }
+
+    pub fn build_full_snapshot(&self, rescan: bool) -> Result<AppFullSnapshot, WinThemeError> {
+        let mut live = read_live_now();
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+
+        if !guard.active_live_wallpaper.is_empty() {
+            live.current_wallpaper = guard.active_live_wallpaper.clone();
+        }
+
+        if rescan || guard.cached_system_themes.is_empty() {
+            guard.cached_system_themes = scan_windows_themes(&live.current_theme_path);
+        } else {
+            sync_active_flag(&mut guard.cached_system_themes, &live.current_theme_path);
+        }
+
+        let custom_themes = guard.store.list_custom_themes()?;
+        let last_snapshot = guard.store.load_last_snapshot()?;
+        let schedule_config = guard.store.load_schedule()?;
+        let app_settings = guard.store.load_settings()?;
+        let solar_computation = compute_solar_schedule(&schedule_config, current_local_clock());
+
+        Ok(AppFullSnapshot {
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            is_windows: cfg!(windows),
+            system_themes: guard.cached_system_themes.clone(),
+            custom_themes,
+            current_appearance: live,
+            last_snapshot,
+            schedule_config,
+            solar_computation,
+            app_settings,
+            cursor_schemes: read_cursor_schemes(),
+            sound_schemes: read_sound_schemes(),
+            last_auto_event_message: guard.last_auto_event_message.clone(),
+        })
+    }
+
+    pub fn apply_builtin_theme(
+        &self,
+        theme_id: &str,
+        method: &str,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
+        let theme = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            guard
+                .cached_system_themes
+                .iter()
+                .find(|t| t.id == theme_id)
+                .cloned()
+                .ok_or_else(|| WinThemeError::NotFound(format!("system theme {theme_id}")))?
+        };
+
+        let previous = self.capture_snapshot_internal("before_apply_builtin_theme")?;
+        self.stop_active_live_layer();
+
+        let spec = PersonalizeWriteSpec {
+            system_mode: theme.system_mode,
+            app_mode: theme.app_mode,
+            accent_color_hex: theme.accent_color_hex.clone(),
+            enable_transparency: theme.enable_transparency,
+            color_prevalence: theme.color_prevalence,
+            current_theme_path: Some(theme.file_path.clone()),
+        };
+        self.apply_desktop_theme_spec(
+            &spec,
+            &theme.wallpaper_path,
+            WallpaperFitStyle::Fit,
+            &previous,
+        )?;
+
+        if method == "native" || matches!(theme.category, BuiltinThemeCategory::EaseOfAccess) {
+            let _ = launch_native_theme_file(&theme.file_path);
+        }
+
+        self.build_full_snapshot(true)
+    }
+
+    pub fn switch_quick_mode(&self, mode: ThemeMode) -> Result<AppFullSnapshot, WinThemeError> {
+        let previous = self.capture_snapshot_internal("before_quick_mode_switch")?;
+        let spec = PersonalizeWriteSpec {
+            system_mode: mode,
+            app_mode: mode,
+            accent_color_hex: previous.appearance.accent_color_hex.clone(),
+            enable_transparency: previous.appearance.enable_transparency,
+            color_prevalence: previous.appearance.color_prevalence,
+            current_theme_path: None,
+        };
+        apply_spec_with_rollback(&spec, "", WallpaperFitStyle::Fit, &previous)?;
+        self.build_full_snapshot(false)
+    }
+
+    pub fn upsert_custom_theme(
+        &self,
+        input: CustomThemeUpsertInput,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            let _ = guard.store.upsert_custom_theme(input)?;
+        }
+        self.build_full_snapshot(false)
+    }
+
+    pub fn delete_custom_themes(&self, ids: &[String]) -> Result<AppFullSnapshot, WinThemeError> {
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            let _ = guard.store.delete_custom_themes(ids)?;
+        }
+        self.build_full_snapshot(false)
+    }
+
+    pub fn apply_custom_theme(
+        &self,
+        id: &str,
+        phase_override: Option<ThemeMode>,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
+        let record = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            guard
+                .store
+                .get_custom_theme(id)?
+                .ok_or_else(|| WinThemeError::NotFound(format!("custom theme {id}")))?
+        };
+
+        let previous = self.capture_snapshot_internal("before_apply_custom_theme")?;
+        let effective_sys = phase_override.unwrap_or(record.system_mode);
+        let effective_app = phase_override.unwrap_or(record.app_mode);
+        let wallpaper = select_custom_wallpaper(&record, effective_sys);
+
+        let spec = PersonalizeWriteSpec {
+            system_mode: effective_sys,
+            app_mode: effective_app,
+            accent_color_hex: record.accent_color_hex.clone(),
+            enable_transparency: record.enable_transparency,
+            color_prevalence: record.color_prevalence,
+            current_theme_path: None,
+        };
+        self.apply_desktop_theme_spec(&spec, wallpaper, record.wallpaper_style, &previous)?;
+        self.build_full_snapshot(false)
+    }
+
+    pub fn export_custom_theme_file(
+        &self,
+        id: &str,
+        target_dir: Option<&str>,
+    ) -> Result<CustomThemeRecord, WinThemeError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+        let dir_path = target_dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        guard.store.export_custom_theme(id, dir_path.as_deref())
+    }
+
+    pub fn import_theme_file(&self, file_path: &str) -> Result<AppFullSnapshot, WinThemeError> {
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            let _ = guard.store.import_windows_theme_file(Path::new(file_path))?;
+        }
+        self.build_full_snapshot(false)
+    }
+
+    pub fn update_auto_switch_config(
+        &self,
+        config: AutoSwitchConfig,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            let _ = guard.store.save_schedule(config)?;
+        }
+        let _ = self.evaluate_auto_switch_tick(true)?;
+        self.build_full_snapshot(false)
+    }
+
+    pub fn toggle_auto_switch_from_tray(&self) -> Result<AppFullSnapshot, WinThemeError> {
+        let mut config = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            guard.store.load_schedule()?
+        };
+        config.enabled = !config.enabled;
+        if config.enabled && matches!(config.mode, AutoSwitchMode::Off) {
+            config.mode = AutoSwitchMode::SunsetSunrise;
+        }
+        config.paused_until_epoch_ms = 0;
+        self.update_auto_switch_config(config)
+    }
+
+    pub fn pause_auto_switch(&self, hours: i64) -> Result<AppFullSnapshot, WinThemeError> {
+        let mut config = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            guard.store.load_schedule()?
+        };
+        config.paused_until_epoch_ms = if hours <= 0 {
+            0
+        } else {
+            epoch_ms_now() + hours.saturating_mul(3_600_000)
+        };
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            let _ = guard.store.save_schedule(config)?;
+        }
+        self.build_full_snapshot(false)
+    }
+
+    /// Evaluates auto-switch policy and returns `(did_change_appearance, snapshot)`.
+    pub fn evaluate_auto_switch_tick(&self, force: bool) -> Result<(bool, AppFullSnapshot), WinThemeError> {
+        let live = read_live_now();
+        let config = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            let cfg = guard.store.load_schedule()?;
+            if !guard.active_live_wallpaper.is_empty() {
+                let should_pause = cfg.pause_on_fullscreen && live.is_fullscreen_busy;
+                guard.media_server.set_paused(should_pause);
+            }
+            cfg
+        };
+        let solar = compute_solar_schedule(&config, current_local_clock());
+        let decision = evaluate_transition_decision(&config, &solar, &live, epoch_ms_now(), force);
+
+        let target_mode = match decision {
+            TransitionDecision::SwitchTo(mode) => mode,
+            TransitionDecision::NoChange | TransitionDecision::DeferredFullscreen => {
+                if matches!(decision, TransitionDecision::DeferredFullscreen) {
+                    self.set_last_auto_event("Deferred transition: fullscreen game/app active");
+                }
+                let snap = self.build_full_snapshot(false)?;
+                return Ok((false, snap));
+            }
+        };
+
+        let target_theme_ref = match target_mode {
+            ThemeMode::Light => config.preferred_light_theme_id.as_str(),
+            ThemeMode::Dark => config.preferred_dark_theme_id.as_str(),
+        };
+
+        self.apply_preferred_target(target_theme_ref, target_mode)?;
+        let mode_label = if matches!(target_mode, ThemeMode::Light) {
+            "Light"
+        } else {
+            "Dark"
+        };
+        self.set_last_auto_event(&format!("Auto-switched Windows to {mode_label} appearance"));
+        let snap = self.build_full_snapshot(false)?;
+        Ok((true, snap))
+    }
+
+    pub fn update_app_settings(&self, settings: AppSettings) -> Result<AppFullSnapshot, WinThemeError> {
+        sync_windows_startup_registry(settings.start_with_windows, settings.start_minimized_to_tray)?;
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            let _ = guard.store.save_settings(settings)?;
+        }
+        self.build_full_snapshot(false)
+    }
+
+    pub fn capture_snapshot_now(&self, reason: &str) -> Result<AppFullSnapshot, WinThemeError> {
+        let _ = self.capture_snapshot_internal(reason)?;
+        self.build_full_snapshot(false)
+    }
+
+    pub fn rollback_last_snapshot(&self) -> Result<AppFullSnapshot, WinThemeError> {
+        let snapshot = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            guard
+                .store
+                .load_last_snapshot()?
+                .ok_or_else(|| WinThemeError::NotFound("no saved snapshot to rollback".to_string()))?
+        };
+        let current = self.capture_snapshot_internal("before_rollback")?;
+        let spec = PersonalizeWriteSpec {
+            system_mode: if snapshot.appearance.system_uses_light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            },
+            app_mode: if snapshot.appearance.apps_use_light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            },
+            accent_color_hex: snapshot.appearance.accent_color_hex.clone(),
+            enable_transparency: snapshot.appearance.enable_transparency,
+            color_prevalence: snapshot.appearance.color_prevalence,
+            current_theme_path: if snapshot.appearance.current_theme_path.is_empty() {
+                None
+            } else {
+                Some(snapshot.appearance.current_theme_path.clone())
+            },
+        };
+        self.apply_desktop_theme_spec(
+            &spec,
+            &snapshot.appearance.current_wallpaper,
+            WallpaperFitStyle::Fit,
+            &current,
+        )?;
+        self.set_last_auto_event(&format!("Rolled back appearance to snapshot {}", snapshot.snapshot_id));
+        self.build_full_snapshot(true)
+    }
+
+    fn apply_preferred_target(
+        &self,
+        theme_ref: &str,
+        phase: ThemeMode,
+    ) -> Result<(), WinThemeError> {
+        let trimmed = theme_ref.trim();
+        if let Some(sys_id) = trimmed.strip_prefix("system:") {
+            let _ = self.apply_builtin_theme(sys_id, "fast")?;
+            return Ok(());
+        }
+        if let Some(custom_id) = trimmed.strip_prefix("custom:") {
+            let _ = self.apply_custom_theme(custom_id, Some(phase))?;
+            return Ok(());
+        }
+        let _ = self.switch_quick_mode(phase)?;
+        Ok(())
+    }
+
+    fn capture_snapshot_internal(&self, reason: &str) -> Result<AppearanceSnapshot, WinThemeError> {
+        let mut live = read_live_now();
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+        if !guard.active_live_wallpaper.is_empty() {
+            live.current_wallpaper = guard.active_live_wallpaper.clone();
+        }
+        guard.store.save_snapshot(reason, live)
+    }
+
+    fn stop_active_live_layer(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.active_live_wallpaper.clear();
+            guard.media_server.set_inactive();
+        }
+        stop_live_wallpaper_on_desktop();
+    }
+
+    fn apply_desktop_theme_spec(
+        &self,
+        spec: &PersonalizeWriteSpec,
+        wallpaper_path: &str,
+        fit_style: WallpaperFitStyle,
+        previous: &AppearanceSnapshot,
+    ) -> Result<(), WinThemeError> {
+        let trimmed = wallpaper_path.trim();
+        let expanded = expand_windows_env_vars(trimmed);
+        if !expanded.is_empty() && is_live_desktop_media(Path::new(&expanded)) {
+            if let Err(err) = write_personalize_and_accent(spec) {
+                let _ = apply_snapshot_raw(previous);
+                return Err(err);
+            }
+            let _ = apply_wallpaper_and_broadcast("", fit_style);
+            self.activate_live_wallpaper(&expanded, fit_style)?;
+            return Ok(());
+        }
+
+        if !expanded.is_empty() {
+            self.stop_active_live_layer();
+        }
+        apply_spec_with_rollback(spec, &expanded, fit_style, previous)
+    }
+
+    fn activate_live_wallpaper(
+        &self,
+        media_path: &str,
+        fit_style: WallpaperFitStyle,
+    ) -> Result<(), WinThemeError> {
+        let media_server = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            Arc::clone(&guard.media_server)
+        };
+
+        let Some(media_url) = media_server.register_media_file(media_path)? else {
+            return Err(WinThemeError::NotFound(format!(
+                "live wallpaper media not found or unsupported: {media_path}"
+            )));
+        };
+        let (kind, _) = classify_wallpaper_media(Path::new(media_path)).ok_or_else(|| {
+            WinThemeError::InvalidInput(format!("unsupported live wallpaper format: {media_path}"))
+        })?;
+        media_server.set_active_media(&media_url, kind, fit_style);
+        let player_url = media_server.build_player_url(&media_url, kind, fit_style);
+        apply_live_wallpaper_on_desktop(&player_url)?;
+
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.active_live_wallpaper = media_path.to_string();
+        }
+        Ok(())
+    }
+
+    fn set_last_auto_event(&self, message: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.last_auto_event_message = message.to_string();
+        }
+    }
+}
+
+fn read_live_now() -> LiveSystemAppearance {
+    let wallpaper = read_current_wallpaper_path();
+    let on_battery = is_on_battery_power();
+    let fullscreen = is_fullscreen_or_game_active();
+    read_live_appearance_from_registry(wallpaper, on_battery, fullscreen)
+}
+
+fn sync_active_flag(list: &mut [WindowsBuiltinTheme], active_path: &str) {
+    for item in list.iter_mut() {
+        item.is_active = !active_path.is_empty()
+            && item.file_path.eq_ignore_ascii_case(active_path.trim());
+    }
+}
+
+fn select_custom_wallpaper(record: &CustomThemeRecord, phase: ThemeMode) -> &str {
+    match phase {
+        ThemeMode::Light => {
+            if !record.day_wallpaper_path.trim().is_empty() {
+                &record.day_wallpaper_path
+            } else {
+                &record.night_wallpaper_path
+            }
+        }
+        ThemeMode::Dark => {
+            if !record.night_wallpaper_path.trim().is_empty() {
+                &record.night_wallpaper_path
+            } else {
+                &record.day_wallpaper_path
+            }
+        }
+    }
+}
+
+fn apply_spec_with_rollback(
+    spec: &PersonalizeWriteSpec,
+    wallpaper_path: &str,
+    fit_style: WallpaperFitStyle,
+    previous: &AppearanceSnapshot,
+) -> Result<(), WinThemeError> {
+    if let Err(err) = write_personalize_and_accent(spec) {
+        let _ = apply_snapshot_raw(previous);
+        return Err(err);
+    }
+    if let Err(err) = apply_wallpaper_and_broadcast(wallpaper_path, fit_style) {
+        let _ = apply_snapshot_raw(previous);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn apply_snapshot_raw(snapshot: &AppearanceSnapshot) -> Result<(), WinThemeError> {
+    let spec = PersonalizeWriteSpec {
+        system_mode: if snapshot.appearance.system_uses_light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        },
+        app_mode: if snapshot.appearance.apps_use_light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        },
+        accent_color_hex: snapshot.appearance.accent_color_hex.clone(),
+        enable_transparency: snapshot.appearance.enable_transparency,
+        color_prevalence: snapshot.appearance.color_prevalence,
+        current_theme_path: None,
+    };
+    write_personalize_and_accent(&spec)?;
+    apply_wallpaper_and_broadcast(&snapshot.appearance.current_wallpaper, WallpaperFitStyle::Fit)?;
+    Ok(())
+}

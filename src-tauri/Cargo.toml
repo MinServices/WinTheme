@@ -1,0 +1,36 @@
+[package]
+name = "wintheme"
+version = "0.1.0"
+description = "WinTheme - Windows Built-in & Custom Theme Manager with Smart Auto-Switch"
+authors = ["MinServices"]
+edition = "2021"
+
+[lib]
+name = "wintheme_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "time", "sync", "rt-multi-thread"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_Graphics_Dwm",
+  "Win32_System_Registry",
+  "Win32_System_Power",
+  "Win32_Storage_FileSystem",
+  "Win32_System_SystemInformation",
+] }

@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js build & static export
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+public/samples/
+
+# Rust / Tauri build outputs & bundles
+src-tauri/target/
+src-tauri/.cargo/config.toml
+src-tauri/WixTools/
+src-tauri/gen/apple/
+src-tauri/gen/android/
+*.pdb
+
+# Windows Installer artifacts
+Installer/publish/
+Installer/bin/
+Installer/obj/
+*.wixpdb
+*.msi
+*.exe
+
+# Local runtime SQLite databases & logs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+
+# Environment & local overrides
+.env*.local
+.env.production
+
+# IDE & OS temporary files
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
