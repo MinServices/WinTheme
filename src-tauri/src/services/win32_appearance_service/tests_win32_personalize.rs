@@ -4,7 +4,8 @@ use crate::domain::theme_models::WallpaperFitStyle;
 
 use super::media_server::{parse_byte_range, LocalMediaServer};
 use super::registry_personalize::{
-    abgr_dword_to_hex, build_accent_palette_bytes, hex_to_abgr_dword, hex_to_argb_dword,
+    abgr_dword_to_hex, build_accent_palette_bytes, extract_start_color_menu_abgr,
+    hex_to_abgr_dword, hex_to_argb_dword,
 };
 use super::startup_registry::build_startup_command_value;
 use super::wallpaper_preview::{
@@ -34,6 +35,12 @@ fn generates_32_byte_accent_palette_with_opaque_alpha() {
     assert_eq!(palette[12], 0x00);
     assert_eq!(palette[13], 0x78);
     assert_eq!(palette[14], 0xD4);
+
+    let start_color = extract_start_color_menu_abgr(&palette);
+    assert_eq!(start_color >> 24, 0xFF);
+    assert_eq!(start_color & 0xFF, palette[16] as u32);
+    assert_eq!((start_color >> 8) & 0xFF, palette[17] as u32);
+    assert_eq!((start_color >> 16) & 0xFF, palette[18] as u32);
 }
 
 #[test]

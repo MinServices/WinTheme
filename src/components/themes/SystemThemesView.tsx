@@ -64,7 +64,7 @@ export const SystemThemesView: React.FC = () => {
   const setActiveTab = useWinThemeStore((s) => s.setActiveTab);
 
   const [filter, setFilter] = useState<SystemThemeFilter>("all");
-  const [sortBy, setSortBy] = useState<SystemThemeSort>("active_first");
+  const [sortBy, setSortBy] = useState<SystemThemeSort>("name_asc");
   const [search, setSearch] = useState("");
 
   const themes = snapshot?.systemThemes ?? [];
@@ -108,7 +108,7 @@ export const SystemThemesView: React.FC = () => {
       colorPrevalence: theme.colorPrevalence,
       dayWallpaperPath: theme.wallpaperPath,
       nightWallpaperPath: theme.wallpaperPath,
-      wallpaperStyle: "fit",
+      wallpaperStyle: theme.wallpaperStyle ?? "fill",
       cursorScheme: theme.cursorScheme,
       soundScheme: theme.soundScheme,
       tags: [theme.systemMode, theme.category],
@@ -237,6 +237,7 @@ export const SystemThemesView: React.FC = () => {
                 wallpaperPath={item.wallpaperPath}
                 accentColorHex={item.accentColorHex}
                 mode={item.systemMode}
+                fitStyle={item.wallpaperStyle ?? "fill"}
                 isSlideshow={item.isSlideshow}
                 heightClass="h-40"
               >

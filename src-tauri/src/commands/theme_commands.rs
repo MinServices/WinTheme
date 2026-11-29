@@ -1,5 +1,6 @@
 use tauri::State;
 
+use crate::commands::run_blocking;
 use crate::domain::settings_models::AppFullSnapshot;
 use crate::domain::theme_models::{CustomThemeRecord, CustomThemeUpsertInput, ThemeMode};
 use crate::domain::WinThemeError;
@@ -19,20 +20,20 @@ pub fn rescan_system_themes(
 }
 
 #[tauri::command]
-pub fn apply_builtin_theme(
+pub async fn apply_builtin_theme(
     state: State<'_, AppContainer>,
     theme_id: String,
     method: String,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    state.apply_builtin_theme(&theme_id, &method)
+    run_blocking(state, move |c| c.apply_builtin_theme(&theme_id, &method)).await
 }
 
 #[tauri::command]
-pub fn switch_quick_mode(
+pub async fn switch_quick_mode(
     state: State<'_, AppContainer>,
     mode: ThemeMode,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    state.switch_quick_mode(mode)
+    run_blocking(state, move |c| c.switch_quick_mode(mode)).await
 }
 
 #[tauri::command]
@@ -52,12 +53,12 @@ pub fn delete_custom_themes(
 }
 
 #[tauri::command]
-pub fn apply_custom_theme(
+pub async fn apply_custom_theme(
     state: State<'_, AppContainer>,
     id: String,
     phase: Option<ThemeMode>,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    state.apply_custom_theme(&id, phase)
+    run_blocking(state, move |c| c.apply_custom_theme(&id, phase)).await
 }
 
 #[tauri::command]

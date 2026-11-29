@@ -1,5 +1,6 @@
 use tauri::{Emitter, State};
 
+use crate::commands::run_blocking;
 use crate::domain::settings_models::{AppFullSnapshot, AppSettings, UpdateCheckResult};
 use crate::domain::WinThemeError;
 use crate::services::app_container::AppContainer;
@@ -28,10 +29,10 @@ pub fn capture_snapshot_now(
 }
 
 #[tauri::command]
-pub fn rollback_last_snapshot(
+pub async fn rollback_last_snapshot(
     state: State<'_, AppContainer>,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    state.rollback_last_snapshot()
+    run_blocking(state, |c| c.rollback_last_snapshot()).await
 }
 
 #[tauri::command]

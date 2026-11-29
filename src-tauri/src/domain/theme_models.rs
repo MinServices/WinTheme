@@ -69,6 +69,7 @@ pub struct WindowsBuiltinTheme {
     pub app_mode: ThemeMode,
     pub accent_color_hex: String,
     pub wallpaper_path: String,
+    pub wallpaper_style: WallpaperFitStyle,
     pub is_slideshow: bool,
     pub enable_transparency: bool,
     pub color_prevalence: bool,

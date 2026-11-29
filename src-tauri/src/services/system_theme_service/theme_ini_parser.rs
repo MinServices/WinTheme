@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use crate::domain::theme_models::{BuiltinThemeCategory, ThemeMode, WindowsBuiltinTheme};
+use crate::domain::theme_models::{
+    BuiltinThemeCategory, ThemeMode, WallpaperFitStyle, WindowsBuiltinTheme,
+};
 use crate::domain::WinThemeError;
 
 /// Decodes raw bytes of a Windows `.theme` file supporting UTF-8, UTF-16LE/BE BOM, and ANSI fallback.
@@ -189,19 +191,16 @@ pub fn parse_theme_ini_content(
     let raw_display = get_ini(&sections, "theme", "displayname").unwrap_or_default();
     let name = resolve_indirect_display_name(&raw_display, stem);
 
-    let system_mode = parse_theme_mode(
-        get_ini(&sections, "visualstyles", "systemmode").as_deref(),
-        stem,
-    );
-    let app_mode = parse_theme_mode(
-        get_ini(&sections, "visualstyles", "appmode").as_deref(),
-        stem,
-    );
+    let raw_sys = get_ini(&sections, "visualstyles", "systemmode");
+    let raw_app = get_ini(&sections, "visualstyles", "appmode");
+    let system_mode = parse_theme_mode(raw_sys.as_deref().or(raw_app.as_deref()), stem, &name);
+    let app_mode = parse_theme_mode(raw_app.as_deref().or(raw_sys.as_deref()), stem, &name);
 
     let raw_color = get_ini(&sections, "visualstyles", "colorizationcolor").unwrap_or_default();
     let accent_color_hex = parse_colorization_dword_to_hex(&raw_color);
 
     let wallpaper_path = resolve_best_wallpaper_path(&sections);
+    let wallpaper_style = resolve_theme_wallpaper_style(&sections);
     let slideshow_root = get_ini(&sections, "slideshow", "imagesrootpath")
         .or_else(|| get_ini(&sections, "slideshow", "imagesrootpidl"))
         .unwrap_or_default();
@@ -235,6 +234,7 @@ pub fn parse_theme_ini_content(
         app_mode,
         accent_color_hex,
         wallpaper_path,
+        wallpaper_style,
         is_slideshow,
         enable_transparency,
         color_prevalence,
@@ -279,7 +279,35 @@ fn get_ini(
         .cloned()
 }
 
-fn parse_theme_mode(raw_mode: Option<&str>, file_stem: &str) -> ThemeMode {
+fn resolve_theme_wallpaper_style(
+    sections: &HashMap<String, HashMap<String, String>>,
+) -> WallpaperFitStyle {
+    if let Some(style_raw) = get_ini(sections, "control panel\\desktop", "wallpaperstyle") {
+        let tile_raw =
+            get_ini(sections, "control panel\\desktop", "tilewallpaper").unwrap_or_else(|| "0".to_string());
+        return WallpaperFitStyle::from_registry_pair(&style_raw, &tile_raw);
+    }
+    let Some(pos_raw) = get_ini(sections, "control panel\\desktop", "pictureposition") else {
+        return WallpaperFitStyle::Fill;
+    };
+    match pos_raw.trim() {
+        "10" | "4" => WallpaperFitStyle::Fill,
+        "6" | "3" => WallpaperFitStyle::Fit,
+        "2" => WallpaperFitStyle::Stretch,
+        "1" => WallpaperFitStyle::Tile,
+        "0" => WallpaperFitStyle::Center,
+        "22" | "5" => WallpaperFitStyle::Span,
+        _ => WallpaperFitStyle::Fill,
+    }
+}
+
+fn contains_token(haystack: &str, tokens: &[&str]) -> bool {
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| tokens.contains(&word))
+}
+
+fn parse_theme_mode(raw_mode: Option<&str>, file_stem: &str, display_name: &str) -> ThemeMode {
     if let Some(mode_val) = raw_mode {
         let lower = mode_val.trim().to_ascii_lowercase();
         if lower == "dark" || lower == "0" {
@@ -289,12 +317,23 @@ fn parse_theme_mode(raw_mode: Option<&str>, file_stem: &str) -> ThemeMode {
             return ThemeMode::Light;
         }
     }
-    let stem_lower = file_stem.to_ascii_lowercase();
-    if stem_lower.contains("dark") || stem_lower.contains("hc") || stem_lower.contains("night") {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
+    let stem_lower = file_stem.to_lowercase();
+    let display_lower = display_name.to_lowercase();
+    if stem_lower.contains("dark")
+        || stem_lower.contains("hc")
+        || stem_lower.contains("night")
+        || contains_token(&stem_lower, &["toi", "tối"])
+        || contains_token(&display_lower, &["dark", "night", "toi", "tối"])
+    {
+        return ThemeMode::Dark;
     }
+    if stem_lower.contains("light")
+        || contains_token(&stem_lower, &["sang", "sáng"])
+        || contains_token(&display_lower, &["light", "sang", "sáng"])
+    {
+        return ThemeMode::Light;
+    }
+    ThemeMode::Light
 }
 
 fn resolve_best_wallpaper_path(sections: &HashMap<String, HashMap<String, String>>) -> String {

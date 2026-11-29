@@ -55,6 +55,14 @@ pub fn build_accent_palette_bytes(hex: &str) -> Result<[u8; 32], WinThemeError> 
     Ok(palette)
 }
 
+/// Extracts swatch index 4 from `AccentPalette` as an opaque `0xFFBBGGRR` DWORD for `StartColorMenu`.
+pub fn extract_start_color_menu_abgr(palette: &[u8; 32]) -> u32 {
+    let r = palette[16] as u32;
+    let g = palette[17] as u32;
+    let b = palette[18] as u32;
+    0xFF00_0000 | (b << 16) | (g << 8) | r
+}
+
 fn scale_rgb(r: u8, g: u8, b: u8, factor: f32) -> (u8, u8, u8) {
     let adjust = |channel: u8| -> u8 {
         let c = channel as f32;
@@ -460,12 +468,18 @@ fn write_personalize_win32(spec: &PersonalizeWriteSpec) -> Result<(), WinThemeEr
     let app_dword = u32::from(matches!(spec.app_mode, ThemeMode::Light));
     let transp_dword = u32::from(spec.enable_transparency);
     let prev_dword = u32::from(spec.color_prevalence);
+    // Windows 11 Personalize disallows accent color prevalence on a Light taskbar.
+    let personalize_prev_dword = if matches!(spec.system_mode, ThemeMode::Light) {
+        0
+    } else {
+        prev_dword
+    };
 
     let p_key = create_hkcu_write(PERSONALIZE_KEY)?;
     write_dword(&p_key, "SystemUsesLightTheme", sys_dword)?;
     write_dword(&p_key, "AppsUseLightTheme", app_dword)?;
     write_dword(&p_key, "EnableTransparency", transp_dword)?;
-    write_dword(&p_key, "ColorPrevalence", prev_dword)?;
+    write_dword(&p_key, "ColorPrevalence", personalize_prev_dword)?;
 
     let abgr = hex_to_abgr_dword(&spec.accent_color_hex)?;
     let argb = hex_to_argb_dword(&spec.accent_color_hex)?;
@@ -476,8 +490,10 @@ fn write_personalize_win32(spec: &PersonalizeWriteSpec) -> Result<(), WinThemeEr
     write_dword(&dwm_key, "ColorPrevalence", prev_dword)?;
 
     let palette = build_accent_palette_bytes(&spec.accent_color_hex)?;
+    let start_color_menu = extract_start_color_menu_abgr(&palette);
     let accent_key = create_hkcu_write(ACCENT_KEY)?;
     write_binary(&accent_key, "AccentPalette", &palette)?;
+    write_dword(&accent_key, "StartColorMenu", start_color_menu)?;
     write_dword(&accent_key, "AccentColorMenu", abgr)?;
 
     if let Some(theme_path) = spec

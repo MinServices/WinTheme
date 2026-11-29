@@ -13,16 +13,17 @@ pub use live_wallpaper_host::{
 };
 pub use media_server::LocalMediaServer;
 pub use registry_personalize::{
-    abgr_dword_to_hex, build_accent_palette_bytes, hex_to_abgr_dword, hex_to_argb_dword,
-    parse_hex_rgb, read_cursor_schemes, read_live_appearance_from_registry, read_sound_schemes,
-    write_personalize_and_accent, PersonalizeWriteSpec,
+    abgr_dword_to_hex, build_accent_palette_bytes, extract_start_color_menu_abgr,
+    hex_to_abgr_dword, hex_to_argb_dword, parse_hex_rgb, read_cursor_schemes,
+    read_live_appearance_from_registry, read_sound_schemes, write_personalize_and_accent,
+    PersonalizeWriteSpec,
 };
 pub use startup_registry::{
     build_startup_command_value, read_windows_startup_enabled, sync_windows_startup_registry,
 };
 pub use wallpaper_controller::{
-    apply_wallpaper_and_broadcast, launch_native_theme_file, pick_file_with_dialog,
-    read_current_wallpaper_path, DialogFilterKind,
+    apply_wallpaper_and_broadcast, broadcast_theme_change, launch_native_theme_file,
+    pick_file_with_dialog, read_current_wallpaper_path, DialogFilterKind,
 };
 pub use wallpaper_preview::{
     classify_wallpaper_media, is_live_desktop_media, load_wallpaper_preview_data_url,

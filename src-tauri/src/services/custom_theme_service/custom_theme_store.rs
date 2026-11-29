@@ -202,7 +202,7 @@ impl CustomThemeStore {
             color_prevalence: parsed.color_prevalence,
             day_wallpaper_path: parsed.wallpaper_path.clone(),
             night_wallpaper_path: parsed.wallpaper_path,
-            wallpaper_style: WallpaperFitStyle::Fit,
+            wallpaper_style: parsed.wallpaper_style,
             cursor_scheme: parsed.cursor_scheme,
             sound_scheme: parsed.sound_scheme,
             tags: vec!["imported".to_string()],

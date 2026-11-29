@@ -12,7 +12,7 @@ export const DEFAULT_GITHUB_RELEASE_URL =
   "https://api.github.com/repos/MinServices/WinTheme/releases/latest";
 
 const PREVIEW_SNAPSHOT: AppFullSnapshotDto = {
-  appVersion: "0.1.0",
+  appVersion: "0.1.1",
   isWindows: false,
   systemThemes: [
     {
@@ -24,6 +24,7 @@ const PREVIEW_SNAPSHOT: AppFullSnapshotDto = {
       appMode: "light",
       accentColorHex: "#0078D4",
       wallpaperPath: "C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg",
+      wallpaperStyle: "fill",
       isSlideshow: false,
       enableTransparency: true,
       colorPrevalence: false,
@@ -40,6 +41,7 @@ const PREVIEW_SNAPSHOT: AppFullSnapshotDto = {
       appMode: "dark",
       accentColorHex: "#0078D4",
       wallpaperPath: "C:\\Windows\\Web\\Wallpaper\\Windows\\img19.jpg",
+      wallpaperStyle: "fill",
       isSlideshow: false,
       enableTransparency: true,
       colorPrevalence: false,

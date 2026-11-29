@@ -14,6 +14,7 @@ export interface WindowsBuiltinThemeDto {
   appMode: ThemeMode;
   accentColorHex: string;
   wallpaperPath: string;
+  wallpaperStyle?: WallpaperFitStyle;
   isSlideshow: boolean;
   enableTransparency: boolean;
   colorPrevalence: boolean;

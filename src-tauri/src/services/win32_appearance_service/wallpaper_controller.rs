@@ -23,7 +23,13 @@ pub fn read_current_wallpaper_path() -> String {
     }
 }
 
-/// Applies wallpaper (if non-empty) and broadcasts `ImmersiveColorSet` + `WM_THEMECHANGED` across Windows.
+/// Broadcasts `ImmersiveColorSet` and `WindowsThemeElement` to Explorer Taskbar and top-level windows.
+pub fn broadcast_theme_change() {
+    #[cfg(windows)]
+    broadcast_theme_change_win32();
+}
+
+/// Applies wallpaper (if non-empty) and broadcasts `ImmersiveColorSet` + `WindowsThemeElement` across Windows.
 pub fn apply_wallpaper_and_broadcast(
     wallpaper_path: &str,
     fit_style: WallpaperFitStyle,
@@ -186,50 +192,67 @@ fn set_wallpaper_win32(path: &Path) -> Result<(), WinThemeError> {
 }
 
 #[cfg(windows)]
+fn notify_tray_window_class(class_name: &str, lparam: windows::Win32::Foundation::LPARAM) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SendMessageTimeoutW, SMTO_NORMAL, SMTO_NOTIMEOUTIFNOTHUNG, WM_SETTINGCHANGE,
+    };
+
+    let class_w: Vec<u16> = class_name.encode_utf16().collect();
+    let Ok(tray_hwnd) = (unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) }) else {
+        return;
+    };
+    if tray_hwnd.is_invalid() {
+        return;
+    }
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            tray_hwnd,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            lparam,
+            SMTO_NORMAL | SMTO_NOTIMEOUTIFNOTHUNG,
+            2_000,
+            None,
+        );
+    }
+}
+
+#[cfg(windows)]
 fn broadcast_theme_change_win32() {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_DWMCOLORIZATIONCOLORCHANGED,
-        WM_SETTINGCHANGE, WM_THEMECHANGED,
+        SendMessageTimeoutW, SendNotifyMessageW, HWND_BROADCAST, SMTO_ABORTIFHUNG,
+        SMTO_NOTIMEOUTIFNOTHUNG, WM_SETTINGCHANGE,
     };
 
     let immersive: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
     let policy: Vec<u16> = "WindowsThemeElement\0".encode_utf16().collect();
+    let immersive_lparam = LPARAM(immersive.as_ptr() as isize);
+    let policy_lparam = LPARAM(policy.as_ptr() as isize);
+
+    for class_name in ["Shell_TrayWnd\0", "Shell_SecondaryTrayWnd\0"] {
+        notify_tray_window_class(class_name, immersive_lparam);
+    }
 
     unsafe {
+        let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), immersive_lparam);
         let _ = SendMessageTimeoutW(
             HWND_BROADCAST,
             WM_SETTINGCHANGE,
             WPARAM(0),
-            LPARAM(immersive.as_ptr() as isize),
-            SMTO_ABORTIFHUNG,
-            1_500,
-            None,
-        );
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(policy.as_ptr() as isize),
-            SMTO_ABORTIFHUNG,
+            immersive_lparam,
+            SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG,
             1_000,
             None,
         );
         let _ = SendMessageTimeoutW(
             HWND_BROADCAST,
-            WM_THEMECHANGED,
+            WM_SETTINGCHANGE,
             WPARAM(0),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG,
-            1_000,
-            None,
-        );
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_DWMCOLORIZATIONCOLORCHANGED,
-            WPARAM(0),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG,
+            policy_lparam,
+            SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG,
             1_000,
             None,
         );

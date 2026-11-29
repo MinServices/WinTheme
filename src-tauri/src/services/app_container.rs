@@ -22,12 +22,12 @@ use crate::services::auto_switch_service::solar_calculator::{
 use crate::services::custom_theme_service::{default_wintheme_data_dir, CustomThemeStore};
 use crate::services::system_theme_service::{expand_windows_env_vars, scan_windows_themes};
 use crate::services::win32_appearance_service::{
-    apply_live_wallpaper_on_desktop, apply_wallpaper_and_broadcast, classify_wallpaper_media,
-    is_live_desktop_media, launch_native_theme_file, load_wallpaper_preview_data_url,
-    read_current_wallpaper_path, read_cursor_schemes, read_live_appearance_from_registry,
-    read_sound_schemes, read_windows_startup_enabled, stop_live_wallpaper_on_desktop,
-    sync_windows_startup_registry, write_personalize_and_accent, LocalMediaServer,
-    PersonalizeWriteSpec,
+    apply_live_wallpaper_on_desktop, apply_wallpaper_and_broadcast, broadcast_theme_change,
+    classify_wallpaper_media, is_live_desktop_media, launch_native_theme_file,
+    load_wallpaper_preview_data_url, read_current_wallpaper_path, read_cursor_schemes,
+    read_live_appearance_from_registry, read_sound_schemes, read_windows_startup_enabled,
+    stop_live_wallpaper_on_desktop, sync_windows_startup_registry, write_personalize_and_accent,
+    LocalMediaServer, PersonalizeWriteSpec,
 };
 
 const MAX_WALLPAPER_CACHE_ENTRIES: usize = 64;
@@ -39,6 +39,7 @@ struct InnerState {
     media_server: Arc<LocalMediaServer>,
     active_live_wallpaper: String,
     last_auto_event_message: String,
+    manual_override_phase: Option<ThemeMode>,
 }
 
 /// Thread-safe application service container shared across IPC commands, System Tray, and Tokio Scheduler.
@@ -76,6 +77,7 @@ impl AppContainer {
                 media_server,
                 active_live_wallpaper: String::new(),
                 last_auto_event_message: String::new(),
+                manual_override_phase: None,
             })),
             explicit_quit: Arc::new(AtomicBool::new(false)),
         })
@@ -208,6 +210,15 @@ impl AppContainer {
         theme_id: &str,
         method: &str,
     ) -> Result<AppFullSnapshot, WinThemeError> {
+        self.apply_builtin_theme_internal(theme_id, method, true)
+    }
+
+    fn apply_builtin_theme_internal(
+        &self,
+        theme_id: &str,
+        method: &str,
+        is_manual: bool,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
         let theme = {
             let guard = self
                 .inner
@@ -235,7 +246,7 @@ impl AppContainer {
         self.apply_desktop_theme_spec(
             &spec,
             &theme.wallpaper_path,
-            WallpaperFitStyle::Fit,
+            theme.wallpaper_style,
             &previous,
         )?;
 
@@ -243,10 +254,21 @@ impl AppContainer {
             let _ = launch_native_theme_file(&theme.file_path);
         }
 
+        if is_manual {
+            self.record_manual_phase_override();
+        }
         self.build_full_snapshot(true)
     }
 
     pub fn switch_quick_mode(&self, mode: ThemeMode) -> Result<AppFullSnapshot, WinThemeError> {
+        self.switch_quick_mode_internal(mode, true)
+    }
+
+    fn switch_quick_mode_internal(
+        &self,
+        mode: ThemeMode,
+        is_manual: bool,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
         let previous = self.capture_snapshot_internal("before_quick_mode_switch")?;
         let spec = PersonalizeWriteSpec {
             system_mode: mode,
@@ -257,6 +279,9 @@ impl AppContainer {
             current_theme_path: None,
         };
         apply_spec_with_rollback(&spec, "", WallpaperFitStyle::Fit, &previous)?;
+        if is_manual {
+            self.record_manual_phase_override();
+        }
         self.build_full_snapshot(false)
     }
 
@@ -315,6 +340,9 @@ impl AppContainer {
             current_theme_path: None,
         };
         self.apply_desktop_theme_spec(&spec, wallpaper, record.wallpaper_style, &previous)?;
+        if phase_override.is_none() {
+            self.record_manual_phase_override();
+        }
         self.build_full_snapshot(false)
     }
 
@@ -402,19 +430,32 @@ impl AppContainer {
     /// Evaluates auto-switch policy and returns `(did_change_appearance, snapshot)`.
     pub fn evaluate_auto_switch_tick(&self, force: bool) -> Result<(bool, AppFullSnapshot), WinThemeError> {
         let live = read_live_now();
-        let config = {
-            let guard = self
+        let (config, manual_override) = {
+            let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            if force {
+                guard.manual_override_phase = None;
+            }
             let cfg = guard.store.load_schedule()?;
             if !guard.active_live_wallpaper.is_empty() {
                 let should_pause = cfg.pause_on_fullscreen && live.is_fullscreen_busy;
                 guard.media_server.set_paused(should_pause);
             }
-            cfg
+            (cfg, guard.manual_override_phase)
         };
         let solar = compute_solar_schedule(&config, current_local_clock());
+        if !force {
+            let battery_forces_dark = config.dark_on_battery_saver && live.on_battery;
+            if manual_override == Some(solar.target_phase) && !battery_forces_dark {
+                let snap = self.build_full_snapshot(false)?;
+                return Ok((false, snap));
+            }
+            if manual_override.is_some() && manual_override != Some(solar.target_phase) {
+                self.clear_manual_phase_override();
+            }
+        }
         let decision = evaluate_transition_decision(&config, &solar, &live, epoch_ms_now(), force);
 
         let target_mode = match decision {
@@ -496,10 +537,11 @@ impl AppContainer {
         self.apply_desktop_theme_spec(
             &spec,
             &snapshot.appearance.current_wallpaper,
-            WallpaperFitStyle::Fit,
+            WallpaperFitStyle::Fill,
             &current,
         )?;
         self.set_last_auto_event(&format!("Rolled back appearance to snapshot {}", snapshot.snapshot_id));
+        self.record_manual_phase_override();
         self.build_full_snapshot(true)
     }
 
@@ -510,15 +552,32 @@ impl AppContainer {
     ) -> Result<(), WinThemeError> {
         let trimmed = theme_ref.trim();
         if let Some(sys_id) = trimmed.strip_prefix("system:") {
-            let _ = self.apply_builtin_theme(sys_id, "fast")?;
+            let _ = self.apply_builtin_theme_internal(sys_id, "fast", false)?;
             return Ok(());
         }
         if let Some(custom_id) = trimmed.strip_prefix("custom:") {
             let _ = self.apply_custom_theme(custom_id, Some(phase))?;
             return Ok(());
         }
-        let _ = self.switch_quick_mode(phase)?;
+        let _ = self.switch_quick_mode_internal(phase, false)?;
         Ok(())
+    }
+
+    fn record_manual_phase_override(&self) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        let Ok(config) = guard.store.load_schedule() else {
+            return;
+        };
+        let solar = compute_solar_schedule(&config, current_local_clock());
+        guard.manual_override_phase = Some(solar.target_phase);
+    }
+
+    fn clear_manual_phase_override(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.manual_override_phase = None;
+        }
     }
 
     fn capture_snapshot_internal(&self, reason: &str) -> Result<AppearanceSnapshot, WinThemeError> {
@@ -647,6 +706,8 @@ fn apply_spec_with_rollback(
         let _ = apply_snapshot_raw(previous);
         return Err(err);
     }
+    // Notify Explorer Taskbar immediately before 4K wallpaper transcoding begins.
+    broadcast_theme_change();
     if let Err(err) = apply_wallpaper_and_broadcast(wallpaper_path, fit_style) {
         let _ = apply_snapshot_raw(previous);
         return Err(err);
@@ -672,6 +733,7 @@ fn apply_snapshot_raw(snapshot: &AppearanceSnapshot) -> Result<(), WinThemeError
         current_theme_path: None,
     };
     write_personalize_and_accent(&spec)?;
-    apply_wallpaper_and_broadcast(&snapshot.appearance.current_wallpaper, WallpaperFitStyle::Fit)?;
+    broadcast_theme_change();
+    apply_wallpaper_and_broadcast(&snapshot.appearance.current_wallpaper, WallpaperFitStyle::Fill)?;
     Ok(())
 }
