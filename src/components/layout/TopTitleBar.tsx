@@ -18,7 +18,7 @@ export const TopTitleBar: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const autoEnabled = snapshot?.scheduleConfig.enabled ?? false;
-  const appVersion = snapshot?.appVersion ?? "0.1.3";
+  const appVersion = snapshot?.appVersion ?? "0.1.4";
 
   const handleToggleAppTheme = async () => {
     try {

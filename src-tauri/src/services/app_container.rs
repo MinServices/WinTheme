@@ -32,6 +32,12 @@ use crate::services::win32_appearance_service::{
 
 const MAX_WALLPAPER_CACHE_ENTRIES: usize = 64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ManualPhaseOverride {
+    phase: ThemeMode,
+    expires_at_epoch_ms: i64,
+}
+
 struct InnerState {
     store: CustomThemeStore,
     cached_system_themes: Vec<WindowsBuiltinTheme>,
@@ -39,6 +45,7 @@ struct InnerState {
     media_server: Arc<LocalMediaServer>,
     active_live_wallpaper: String,
     last_auto_event_message: String,
+    manual_override: Option<ManualPhaseOverride>,
 }
 
 /// Thread-safe application service container shared across IPC commands, System Tray, and Tokio Scheduler.
@@ -76,6 +83,7 @@ impl AppContainer {
                 media_server,
                 active_live_wallpaper: String::new(),
                 last_auto_event_message: String::new(),
+                manual_override: None,
             })),
             explicit_quit: Arc::new(AtomicBool::new(false)),
         })
@@ -208,13 +216,14 @@ impl AppContainer {
         theme_id: &str,
         method: &str,
     ) -> Result<AppFullSnapshot, WinThemeError> {
-        self.apply_builtin_theme_internal(theme_id, method)
+        self.apply_builtin_theme_internal(theme_id, method, true)
     }
 
     fn apply_builtin_theme_internal(
         &self,
         theme_id: &str,
         method: &str,
+        is_manual: bool,
     ) -> Result<AppFullSnapshot, WinThemeError> {
         let theme = {
             let guard = self
@@ -251,20 +260,27 @@ impl AppContainer {
             let _ = launch_native_theme_file(&theme.file_path);
         }
 
+        if is_manual {
+            self.record_manual_phase_override();
+        }
         self.build_full_snapshot(true)
     }
 
     pub fn switch_quick_mode(&self, mode: ThemeMode) -> Result<AppFullSnapshot, WinThemeError> {
-        self.switch_quick_mode_internal(mode)
+        self.switch_quick_mode_internal(mode, true)
     }
 
     fn switch_quick_mode_internal(
         &self,
         mode: ThemeMode,
+        is_manual: bool,
     ) -> Result<AppFullSnapshot, WinThemeError> {
         let previous = self.capture_snapshot_internal("before_quick_mode_switch")?;
         let (spec, wallpaper_path, fit_style) = self.resolve_quick_mode_target(mode, &previous)?;
         self.apply_desktop_theme_spec(&spec, &wallpaper_path, fit_style, &previous)?;
+        if is_manual {
+            self.record_manual_phase_override();
+        }
         self.build_full_snapshot(true)
     }
 
@@ -323,6 +339,9 @@ impl AppContainer {
             current_theme_path: None,
         };
         self.apply_desktop_theme_spec(&spec, wallpaper, record.wallpaper_style, &previous)?;
+        if phase_override.is_none() {
+            self.record_manual_phase_override();
+        }
         self.build_full_snapshot(false)
     }
 
@@ -410,11 +429,14 @@ impl AppContainer {
     /// Evaluates auto-switch policy and returns `(did_change_appearance, snapshot)`.
     pub fn evaluate_auto_switch_tick(&self, force: bool) -> Result<(bool, AppFullSnapshot), WinThemeError> {
         let mut live = read_live_now();
-        let config = {
-            let guard = self
+        let (config, manual_override) = {
+            let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+            if force {
+                guard.manual_override = None;
+            }
             if !guard.active_live_wallpaper.is_empty() {
                 live.current_wallpaper = guard.active_live_wallpaper.clone();
             }
@@ -423,11 +445,20 @@ impl AppContainer {
                 let should_pause = cfg.pause_on_fullscreen && live.is_fullscreen_busy;
                 guard.media_server.set_paused(should_pause);
             }
-            cfg
+            (cfg, guard.manual_override)
         };
         let now_ms = epoch_ms_now();
         let solar = compute_solar_schedule(&config, current_local_clock());
         let battery_forces_dark = config.dark_on_battery_saver && live.on_battery;
+        if !force {
+            if let Some(ov) = manual_override {
+                if is_manual_override_active(ov, now_ms, solar.target_phase, battery_forces_dark) {
+                    let snap = self.build_full_snapshot(false)?;
+                    return Ok((false, snap));
+                }
+                self.clear_manual_phase_override();
+            }
+        }
         let desired_phase = if battery_forces_dark {
             ThemeMode::Dark
         } else {
@@ -544,6 +575,7 @@ impl AppContainer {
             &current,
         )?;
         self.set_last_auto_event(&format!("Rolled back appearance to snapshot {}", snapshot.snapshot_id));
+        self.record_manual_phase_override();
         self.build_full_snapshot(true)
     }
 
@@ -554,15 +586,36 @@ impl AppContainer {
     ) -> Result<(), WinThemeError> {
         let trimmed = theme_ref.trim();
         if let Some(sys_id) = trimmed.strip_prefix("system:") {
-            let _ = self.apply_builtin_theme_internal(sys_id, "fast")?;
+            let _ = self.apply_builtin_theme_internal(sys_id, "fast", false)?;
             return Ok(());
         }
         if let Some(custom_id) = trimmed.strip_prefix("custom:") {
             let _ = self.apply_custom_theme(custom_id, Some(phase))?;
             return Ok(());
         }
-        let _ = self.switch_quick_mode_internal(phase)?;
+        let _ = self.switch_quick_mode_internal(phase, false)?;
         Ok(())
+    }
+
+    fn record_manual_phase_override(&self) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        let Ok(config) = guard.store.load_schedule() else {
+            return;
+        };
+        let solar = compute_solar_schedule(&config, current_local_clock());
+        let duration_ms = i64::from(solar.next_transition_in_minutes.max(1)).saturating_mul(60_000);
+        guard.manual_override = Some(ManualPhaseOverride {
+            phase: solar.target_phase,
+            expires_at_epoch_ms: epoch_ms_now().saturating_add(duration_ms),
+        });
+    }
+
+    fn clear_manual_phase_override(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.manual_override = None;
+        }
     }
 
     fn is_phase_polarity_in_sync(
@@ -968,4 +1021,30 @@ fn apply_snapshot_raw(snapshot: &AppearanceSnapshot) -> Result<(), WinThemeError
     broadcast_theme_change();
     apply_wallpaper_and_broadcast(&snapshot.appearance.current_wallpaper, WallpaperFitStyle::Fill)?;
     Ok(())
+}
+
+fn is_manual_override_active(
+    ov: ManualPhaseOverride,
+    now_ms: i64,
+    current_phase: ThemeMode,
+    battery_forces_dark: bool,
+) -> bool {
+    !battery_forces_dark && ov.phase == current_phase && now_ms < ov.expires_at_epoch_ms
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holds_manual_override_until_expiry_or_phase_change() {
+        let ov = ManualPhaseOverride {
+            phase: ThemeMode::Dark,
+            expires_at_epoch_ms: 100_000,
+        };
+        assert!(is_manual_override_active(ov, 50_000, ThemeMode::Dark, false));
+        assert!(!is_manual_override_active(ov, 100_000, ThemeMode::Dark, false));
+        assert!(!is_manual_override_active(ov, 50_000, ThemeMode::Light, false));
+        assert!(!is_manual_override_active(ov, 50_000, ThemeMode::Dark, true));
+    }
 }
