@@ -60,3 +60,54 @@
     radial-gradient(800px 400px at 10% 110%, var(--launcher-glow-2), transparent 58%);
   color: var(--color-ink);
 }
+
+/* @min98/ui component normalizations: Switch thumb px-vs-rem parity, Light contrast, Button & Select line-height */
+[data-slot="switch"][data-size="default"] {
+  width: 32px;
+  height: 18.4px;
+}
+
+[data-slot="switch"][data-size="default"] > [data-slot="switch-thumb"] {
+  width: 16px;
+  height: 16px;
+}
+
+[data-slot="switch"][data-size="default"][data-state="checked"] > [data-slot="switch-thumb"] {
+  translate: 14px 0;
+}
+
+[data-slot="switch"][data-size="default"][data-state="unchecked"] > [data-slot="switch-thumb"] {
+  translate: 0 0;
+}
+
+[data-slot="switch"][data-size="sm"] {
+  width: 24px;
+  height: 14px;
+}
+
+[data-slot="switch"][data-size="sm"] > [data-slot="switch-thumb"] {
+  width: 12px;
+  height: 12px;
+}
+
+[data-slot="switch"][data-size="sm"][data-state="checked"] > [data-slot="switch-thumb"] {
+  translate: 10px 0;
+}
+
+[data-slot="switch"][data-size="sm"][data-state="unchecked"] > [data-slot="switch-thumb"] {
+  translate: 0 0;
+}
+
+[data-app-mode="light"] [data-slot="switch"][data-state="unchecked"] {
+  background-color: #cbd5e1;
+}
+
+[data-app-mode="light"] [data-slot="switch"] > [data-slot="switch-thumb"] {
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+[data-slot="button"],
+[data-slot="select-trigger"] {
+  line-height: 1.35;
+}

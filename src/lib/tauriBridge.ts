@@ -12,7 +12,7 @@ export const DEFAULT_GITHUB_RELEASE_URL =
   "https://api.github.com/repos/MinServices/WinTheme/releases/latest";
 
 const PREVIEW_SNAPSHOT: AppFullSnapshotDto = {
-  appVersion: "0.1.2",
+  appVersion: "0.1.3",
   isWindows: false,
   systemThemes: [
     {

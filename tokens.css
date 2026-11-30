@@ -22,6 +22,26 @@
   --font-body:    "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-outlier: "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, Menlo, Monaco, "Courier New", monospace;
 
+  --space-3xs: 0.125rem;
+  --space-2xs: 0.25rem;
+  --space-xs:  0.5rem;
+  --space-sm:  0.75rem;
+  --space-md:  1rem;
+  --space-lg:  1.5rem;
+  --space-xl:  2.5rem;
+  --space-2xl: 4rem;
+  --space-3xl: 6rem;
+
+  --text-xs:        0.75rem;
+  --text-sm:        0.8125rem;
+  --text-base:      0.9375rem;
+  --text-md:        1.125rem;
+  --text-lg:        1.375rem;
+  --text-xl:        1.75rem;
+  --text-2xl:       2.25rem;
+  --text-display-s: clamp(1.5rem, 2.6vw + 0.5rem, 2.25rem);
+  --text-display:   clamp(2rem, 3.5vw + 0.75rem, 3.25rem);
+
   --ease-out:    cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast:    140ms;
   --dur-short:   220ms;

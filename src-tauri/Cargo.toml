@@ -1,6 +1,6 @@
 [package]
 name = "wintheme"
-version = "0.1.2"
+version = "0.1.3"
 description = "WinTheme - Windows Built-in & Custom Theme Manager with Smart Auto-Switch"
 authors = ["MinServices"]
 edition = "2021"

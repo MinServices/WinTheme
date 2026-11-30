@@ -161,6 +161,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
     }
   };
 
+  const triggerAutoSave = () => {
+    void form.handleSubmit(handleSubmitSchedule)();
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -294,6 +298,7 @@ export const AutoSwitchScheduleView: React.FC = () => {
                           if (checked && form.getValues("mode") === "off") {
                             form.setValue("mode", "sunset_sunrise");
                           }
+                          triggerAutoSave();
                         }}
                       />
                     </FormControl>
@@ -320,6 +325,7 @@ export const AutoSwitchScheduleView: React.FC = () => {
                             } else {
                               form.setValue("enabled", true);
                             }
+                            triggerAutoSave();
                           }}
                           allowDeselect={false}
                           className="w-full"
@@ -348,6 +354,7 @@ export const AutoSwitchScheduleView: React.FC = () => {
                               form.setValue("latitude", preset.lat);
                               form.setValue("longitude", preset.lng);
                             }
+                            triggerAutoSave();
                           }}
                           allowDeselect={false}
                           className="w-full"
@@ -375,6 +382,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                             onChange={(e) =>
                               field.onChange(Number(e.target.value) || 0)
                             }
+                            onBlur={() => {
+                              field.onBlur();
+                              triggerAutoSave();
+                            }}
                             className="font-mono text-xs"
                           />
                         </FormControl>
@@ -396,6 +407,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                             onChange={(e) =>
                               field.onChange(Number(e.target.value) || 0)
                             }
+                            onBlur={() => {
+                              field.onBlur();
+                              triggerAutoSave();
+                            }}
                             className="font-mono text-xs"
                           />
                         </FormControl>
@@ -416,6 +431,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                             onChange={(e) =>
                               field.onChange(Math.trunc(Number(e.target.value) || 0))
                             }
+                            onBlur={() => {
+                              field.onBlur();
+                              triggerAutoSave();
+                            }}
                             className="font-mono text-xs"
                           />
                         </FormControl>
@@ -436,6 +455,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                             onChange={(e) =>
                               field.onChange(Math.trunc(Number(e.target.value) || 0))
                             }
+                            onBlur={() => {
+                              field.onBlur();
+                              triggerAutoSave();
+                            }}
                             className="font-mono text-xs"
                           />
                         </FormControl>
@@ -459,6 +482,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                             type="time"
                             className="font-mono text-xs"
                             {...field}
+                            onBlur={() => {
+                              field.onBlur();
+                              triggerAutoSave();
+                            }}
                           />
                         </FormControl>
                         <FormMessage />
@@ -476,6 +503,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                             type="time"
                             className="font-mono text-xs"
                             {...field}
+                            onBlur={() => {
+                              field.onBlur();
+                              triggerAutoSave();
+                            }}
                           />
                         </FormControl>
                         <FormMessage />
@@ -496,7 +527,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                         <ComboBox
                           options={themeOptions}
                           value={field.value}
-                          onChange={(val) => field.onChange(val ?? "")}
+                          onChange={(val) => {
+                            field.onChange(val ?? "");
+                            triggerAutoSave();
+                          }}
                           allowDeselect={false}
                           className="w-full"
                         />
@@ -516,7 +550,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                         <ComboBox
                           options={darkThemeOptions}
                           value={field.value}
-                          onChange={(val) => field.onChange(val ?? "")}
+                          onChange={(val) => {
+                            field.onChange(val ?? "");
+                            triggerAutoSave();
+                          }}
                           allowDeselect={false}
                           className="w-full"
                         />
@@ -544,7 +581,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                         <FormControl>
                           <Switch
                             checked={field.value}
-                            onCheckedChange={field.onChange}
+                            onCheckedChange={(checked) => {
+                              field.onChange(checked);
+                              triggerAutoSave();
+                            }}
                           />
                         </FormControl>
                       </FormItem>
@@ -562,7 +602,10 @@ export const AutoSwitchScheduleView: React.FC = () => {
                         <FormControl>
                           <Switch
                             checked={field.value}
-                            onCheckedChange={field.onChange}
+                            onCheckedChange={(checked) => {
+                              field.onChange(checked);
+                              triggerAutoSave();
+                            }}
                           />
                         </FormControl>
                       </FormItem>

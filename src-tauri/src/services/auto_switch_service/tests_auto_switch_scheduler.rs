@@ -44,6 +44,10 @@ fn defers_transition_while_fullscreen_game_guard_is_active() {
         evaluate_transition_decision(&cfg, &solar, &live, 1_000, false),
         TransitionDecision::DeferredFullscreen
     );
+    assert_eq!(
+        evaluate_transition_decision(&cfg, &solar, &live, 1_000, true),
+        TransitionDecision::SwitchTo(ThemeMode::Dark)
+    );
 }
 
 #[test]
@@ -89,6 +93,23 @@ fn skips_transition_while_paused_or_already_matching() {
     assert_eq!(
         evaluate_transition_decision(&active_cfg, &matching_solar, &live, 1_000, false),
         TransitionDecision::NoChange
+    );
+}
+
+#[test]
+fn switches_when_system_matches_desired_but_app_polarity_differs() {
+    let cfg = AutoSwitchConfig {
+        enabled: true,
+        mode: AutoSwitchMode::SunsetSunrise,
+        ..Default::default()
+    };
+    let mut mixed_live = sample_appearance(false, false, false);
+    mixed_live.apps_use_light = true;
+    let dark_solar = sample_solar(ThemeMode::Dark);
+
+    assert_eq!(
+        evaluate_transition_decision(&cfg, &dark_solar, &mixed_live, 1_000, false),
+        TransitionDecision::SwitchTo(ThemeMode::Dark)
     );
 }
 
