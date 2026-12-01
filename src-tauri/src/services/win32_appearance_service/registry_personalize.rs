@@ -76,7 +76,7 @@ fn scale_rgb(r: u8, g: u8, b: u8, factor: f32) -> (u8, u8, u8) {
     (adjust(r), adjust(g), adjust(b))
 }
 
-/// Settings bundle written atomically to Personalize, DWM, and Explorer Accent registry keys.
+/// Settings bundle written atomically to Personalize, DWM, Explorer Accent, and Taskbar keys.
 #[derive(Debug, Clone)]
 pub struct PersonalizeWriteSpec {
     pub system_mode: ThemeMode,
@@ -84,6 +84,8 @@ pub struct PersonalizeWriteSpec {
     pub accent_color_hex: String,
     pub enable_transparency: bool,
     pub color_prevalence: bool,
+    pub taskbar_centered: Option<bool>,
+    pub glass_chrome_accent: bool,
     pub current_theme_path: Option<String>,
 }
 
@@ -107,6 +109,7 @@ pub fn read_live_appearance_from_registry(
             enable_transparency: true,
             current_wallpaper,
             current_theme_path: String::new(),
+            taskbar_centered: true,
             on_battery,
             is_fullscreen_busy,
         }
@@ -444,6 +447,11 @@ fn read_live_appearance_win32(
         .unwrap_or_else(|| "#0078D4".to_string());
 
     let current_theme_path = read_hkcu_string(THEMES_KEY, "CurrentTheme").unwrap_or_default();
+    const EXPLORER_ADV_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+    let taskbar_centered = open_hkcu_read(EXPLORER_ADV_KEY)
+        .and_then(|k| read_dword(&k, "TaskbarAl"))
+        .map(|v| v != 0)
+        .unwrap_or(true);
 
     LiveSystemAppearance {
         system_uses_light,
@@ -453,6 +461,7 @@ fn read_live_appearance_win32(
         enable_transparency,
         current_wallpaper,
         current_theme_path,
+        taskbar_centered,
         on_battery,
         is_fullscreen_busy,
     }
@@ -463,6 +472,7 @@ fn write_personalize_win32(spec: &PersonalizeWriteSpec) -> Result<(), WinThemeEr
     const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
     const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
     const ACCENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
+    const EXPLORER_ADV_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
 
     let sys_dword = u32::from(matches!(spec.system_mode, ThemeMode::Light));
     let app_dword = u32::from(matches!(spec.app_mode, ThemeMode::Light));
@@ -488,6 +498,12 @@ fn write_personalize_win32(spec: &PersonalizeWriteSpec) -> Result<(), WinThemeEr
     write_dword(&dwm_key, "ColorizationColor", argb)?;
     write_dword(&dwm_key, "ColorizationAfterglow", argb)?;
     write_dword(&dwm_key, "ColorPrevalence", prev_dword)?;
+    if spec.glass_chrome_accent {
+        let inactive_abgr = (abgr & 0x00FF_FFFF) | 0xA800_0000;
+        let _ = write_dword(&dwm_key, "EnableWindowColorization", 1);
+        let _ = write_dword(&dwm_key, "ColorizationColorBalance", 44);
+        let _ = write_dword(&dwm_key, "AccentColorInactive", inactive_abgr);
+    }
 
     let palette = build_accent_palette_bytes(&spec.accent_color_hex)?;
     let start_color_menu = extract_start_color_menu_abgr(&palette);
@@ -495,6 +511,11 @@ fn write_personalize_win32(spec: &PersonalizeWriteSpec) -> Result<(), WinThemeEr
     write_binary(&accent_key, "AccentPalette", &palette)?;
     write_dword(&accent_key, "StartColorMenu", start_color_menu)?;
     write_dword(&accent_key, "AccentColorMenu", abgr)?;
+
+    if let Some(centered) = spec.taskbar_centered {
+        let adv_key = create_hkcu_write(EXPLORER_ADV_KEY)?;
+        let _ = write_dword(&adv_key, "TaskbarAl", u32::from(centered));
+    }
 
     if let Some(theme_path) = spec
         .current_theme_path

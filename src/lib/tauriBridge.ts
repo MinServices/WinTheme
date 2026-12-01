@@ -4,6 +4,9 @@ import {
   AutoSwitchConfigDto,
   CustomThemeRecordDto,
   CustomThemeUpsertInput,
+  HookExclusionUpsertInput,
+  RunningAppCandidateDto,
+  ShellSettingsDto,
   ThemeMode,
   UpdateCheckResultDto,
 } from "@/types/wintheme";
@@ -12,7 +15,7 @@ export const DEFAULT_GITHUB_RELEASE_URL =
   "https://api.github.com/repos/MinServices/WinTheme/releases/latest";
 
 const PREVIEW_SNAPSHOT: AppFullSnapshotDto = {
-  appVersion: "0.1.4",
+  appVersion: "0.2.0",
   isWindows: false,
   systemThemes: [
     {
@@ -59,6 +62,7 @@ const PREVIEW_SNAPSHOT: AppFullSnapshotDto = {
     enableTransparency: true,
     currentWallpaper: "",
     currentThemePath: "",
+    taskbarCentered: true,
     onBattery: false,
     isFullscreenBusy: false,
   },
@@ -99,11 +103,53 @@ const PREVIEW_SNAPSHOT: AppFullSnapshotDto = {
     appThemeMode: "dark",
     autoCheckUpdates: true,
     updateFeedUrl: DEFAULT_GITHUB_RELEASE_URL,
+    uiSurfaceStyle: "solid",
+    liquidGlassFrost: 52,
+    antiFreezeGuard: true,
     updatedAt: new Date().toISOString(),
   },
   cursorSchemes: ["Windows Default", "Windows Black", "Windows Inverted"],
   soundSchemes: ["Windows Default", "No Sounds"],
   lastAutoEventMessage: "",
+  activeGlassSafeMode: false,
+  shellSettings: {
+    glassShellEnabled: false,
+    windowChromeHookEnabled: false,
+    topMenubarEnabled: true,
+    dockPosition: "bottom",
+    dockIconSize: 48,
+    dockMagnification: false,
+    dockAutoHide: false,
+    dockSmartHide: true,
+    glassRefractionStrength: 60,
+    chromeRoundedCorners: true,
+    dialogThemingEnabled: true,
+    gameModeAutoPause: true,
+    updatedAt: new Date().toISOString(),
+  },
+  hookExclusions: [
+    {
+      id: "preset-browser-chrome",
+      matchKind: "process_name",
+      pattern: "chrome.exe",
+      displayName: "Google Chrome",
+      reason: "Keep Chrome native tab bar and GPU surface untouched",
+      enabled: false,
+      isPreset: true,
+      presetGroup: "browsers",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ],
+  shellRuntimeStatus: {
+    shellRunning: false,
+    watchdogRunning: false,
+    shellBinaryReady: false,
+    hookDllsReady: false,
+    activeHooksCount: 0,
+    exclusionRulesActive: 0,
+    hotkeyHint: "Ctrl+Alt+Shift+F11",
+  },
 };
 
 type TauriCoreApi = {
@@ -334,6 +380,37 @@ export class WinThemeBridge {
     action: "minimize" | "hide_to_tray" | "toggle_fullscreen" | "close" | "start_drag"
   ): Promise<boolean> {
     return await this.invokeCmd("window_control_action", { action }, () => false);
+  }
+
+  async updateShellSettings(settings: ShellSettingsDto): Promise<AppFullSnapshotDto> {
+    return await this.invokeCmd("update_shell_settings", { settings }, () => ({
+      ...PREVIEW_SNAPSHOT,
+      shellSettings: settings,
+    }));
+  }
+
+  async upsertHookExclusion(input: HookExclusionUpsertInput): Promise<AppFullSnapshotDto> {
+    return await this.invokeCmd("upsert_hook_exclusion", { input }, () => PREVIEW_SNAPSHOT);
+  }
+
+  async toggleHookExclusion(id: string, enabled: boolean): Promise<AppFullSnapshotDto> {
+    return await this.invokeCmd("toggle_hook_exclusion", { id, enabled }, () => PREVIEW_SNAPSHOT);
+  }
+
+  async deleteHookExclusion(id: string): Promise<AppFullSnapshotDto> {
+    return await this.invokeCmd("delete_hook_exclusion", { id }, () => PREVIEW_SNAPSHOT);
+  }
+
+  async listRunningHookCandidates(): Promise<RunningAppCandidateDto[]> {
+    return await this.invokeCmd("list_running_hook_candidates", undefined, () => []);
+  }
+
+  async pickExecutableFile(): Promise<string | null> {
+    return await this.invokeCmd("pick_executable_file", undefined, () => null);
+  }
+
+  async emergencyRestoreShell(): Promise<AppFullSnapshotDto> {
+    return await this.invokeCmd("emergency_restore_shell", undefined, () => PREVIEW_SNAPSHOT);
   }
 }
 

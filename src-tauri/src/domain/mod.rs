@@ -1,5 +1,6 @@
 pub mod schedule_models;
 pub mod settings_models;
+pub mod shell_models;
 pub mod theme_models;
 
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -229,7 +229,7 @@ export const AutoSwitchScheduleView: React.FC = () => {
             <CardTitle className="flex items-center gap-2 text-sm">
               <Icon
                 icon={isCustomTime ? "lucide:clock" : "lucide:sunrise"}
-                className={`size-4 ${isCustomTime ? "text-primary" : "text-amber-400"}`}
+                className={`size-4 ${isCustomTime ? "text-primary" : "text-amber-600 dark:text-amber-400"}`}
               />
               <span>
                 {isCustomTime

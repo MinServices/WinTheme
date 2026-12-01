@@ -9,8 +9,11 @@ import {
   AppSettingsDto,
   AutoSwitchConfigDto,
   CustomThemeUpsertInput,
+  HookExclusionUpsertInput,
+  ShellSettingsDto,
   ThemeMode,
   UiPaletteId,
+  UiSurfaceStyle,
   UpdateCheckResultDto,
   WinThemeNavTab,
 } from "@/types/wintheme";
@@ -20,6 +23,10 @@ interface WinThemeStoreState {
   locale: SupportedLocale;
   uiPalette: UiPaletteId;
   appThemeMode: ThemeMode;
+  uiSurfaceStyle: UiSurfaceStyle;
+  liquidGlassFrost: number;
+  antiFreezeGuard: boolean;
+  activeGlassSafeMode: boolean;
   snapshot: AppFullSnapshotDto | null;
   lastUpdateCheck: UpdateCheckResultDto | null;
   checkingUpdate: boolean;
@@ -30,6 +37,9 @@ interface WinThemeStoreState {
   setLocaleLocal: (locale: SupportedLocale) => void;
   setUiPaletteLocal: (palette: UiPaletteId) => void;
   setAppThemeModeLocal: (mode: ThemeMode) => void;
+  setUiSurfaceStyleLocal: (surface: UiSurfaceStyle) => void;
+  setLiquidGlassFrostLocal: (frost: number) => void;
+  setAntiFreezeGuardLocal: (enabled: boolean) => void;
   setLastUpdateCheck: (result: UpdateCheckResultDto | null) => void;
   hydrateFromSnapshot: (snap: AppFullSnapshotDto) => void;
   initialize: () => Promise<void>;
@@ -49,12 +59,30 @@ interface WinThemeStoreState {
   rollbackLastSnapshot: () => Promise<void>;
   checkAppUpdate: (customUrl?: string, isManual?: boolean) => Promise<UpdateCheckResultDto>;
   installAppUpdate: (result: UpdateCheckResultDto) => Promise<string>;
+  updateShellSettings: (settings: ShellSettingsDto) => Promise<void>;
+  upsertHookExclusion: (input: HookExclusionUpsertInput) => Promise<void>;
+  toggleHookExclusion: (id: string, enabled: boolean) => Promise<void>;
+  deleteHookExclusion: (id: string) => Promise<void>;
+  emergencyRestoreShell: () => Promise<void>;
 }
 
-function applyDomAttributes(palette: UiPaletteId, appMode: ThemeMode): void {
+function applyDomAttributes(
+  palette: UiPaletteId,
+  appMode: ThemeMode,
+  surface: UiSurfaceStyle,
+  frost: number,
+  glassSafeMode: boolean
+): void {
   if (typeof document !== "undefined") {
+    const clampedFrost = Math.max(0, Math.min(100, Math.round(frost)));
     document.documentElement.setAttribute("data-theme", palette);
     document.documentElement.setAttribute("data-app-mode", appMode);
+    document.documentElement.setAttribute("data-surface", surface);
+    document.documentElement.setAttribute(
+      "data-glass-safe",
+      glassSafeMode ? "lite" : "normal"
+    );
+    document.documentElement.style.setProperty("--glass-frost", String(clampedFrost / 100));
     document.documentElement.classList.toggle("dark", appMode === "dark");
     document.documentElement.style.colorScheme = appMode;
   }
@@ -67,6 +95,10 @@ export const useWinThemeStore = create<WinThemeStoreState>()(
       locale: "VI",
       uiPalette: "default",
       appThemeMode: "dark",
+      uiSurfaceStyle: "solid",
+      liquidGlassFrost: 52,
+      antiFreezeGuard: true,
+      activeGlassSafeMode: false,
       snapshot: null,
       lastUpdateCheck: null,
       checkingUpdate: false,
@@ -81,24 +113,77 @@ export const useWinThemeStore = create<WinThemeStoreState>()(
       setLastUpdateCheck: (lastUpdateCheck) => set({ lastUpdateCheck }),
 
       setUiPaletteLocal: (uiPalette) => {
-        applyDomAttributes(uiPalette, get().appThemeMode);
+        applyDomAttributes(
+          uiPalette,
+          get().appThemeMode,
+          get().uiSurfaceStyle,
+          get().liquidGlassFrost,
+          get().activeGlassSafeMode
+        );
         set({ uiPalette });
       },
 
       setAppThemeModeLocal: (appThemeMode) => {
-        applyDomAttributes(get().uiPalette, appThemeMode);
+        applyDomAttributes(
+          get().uiPalette,
+          appThemeMode,
+          get().uiSurfaceStyle,
+          get().liquidGlassFrost,
+          get().activeGlassSafeMode
+        );
         set({ appThemeMode });
+      },
+
+      setUiSurfaceStyleLocal: (uiSurfaceStyle) => {
+        applyDomAttributes(
+          get().uiPalette,
+          get().appThemeMode,
+          uiSurfaceStyle,
+          get().liquidGlassFrost,
+          get().activeGlassSafeMode
+        );
+        set({ uiSurfaceStyle });
+      },
+
+      setLiquidGlassFrostLocal: (rawFrost) => {
+        const liquidGlassFrost = Math.max(0, Math.min(100, Math.round(rawFrost)));
+        applyDomAttributes(
+          get().uiPalette,
+          get().appThemeMode,
+          get().uiSurfaceStyle,
+          liquidGlassFrost,
+          get().activeGlassSafeMode
+        );
+        set({ liquidGlassFrost });
+      },
+
+      setAntiFreezeGuardLocal: (antiFreezeGuard) => {
+        set({ antiFreezeGuard });
       },
 
       hydrateFromSnapshot: (snap) => {
         const nextPalette = snap.appSettings.uiPalette || get().uiPalette;
         const nextAppMode = snap.appSettings.appThemeMode || get().appThemeMode;
+        const nextSurface = snap.appSettings.uiSurfaceStyle || get().uiSurfaceStyle;
+        const nextFrost =
+          typeof snap.appSettings.liquidGlassFrost === "number"
+            ? snap.appSettings.liquidGlassFrost
+            : get().liquidGlassFrost;
+        const nextGuard =
+          typeof snap.appSettings.antiFreezeGuard === "boolean"
+            ? snap.appSettings.antiFreezeGuard
+            : get().antiFreezeGuard;
+        const nextSafeMode = Boolean(snap.activeGlassSafeMode);
         const nextLocale = snap.appSettings.language === "EN" ? "EN" : "VI";
-        applyDomAttributes(nextPalette, nextAppMode);
+        applyDomAttributes(nextPalette, nextAppMode, nextSurface, nextFrost, nextSafeMode);
         set({
           snapshot: snap,
           uiPalette: nextPalette,
           appThemeMode: nextAppMode,
+          uiSurfaceStyle: nextSurface,
+          liquidGlassFrost: nextFrost,
+          antiFreezeGuard: nextGuard,
+          activeGlassSafeMode: nextSafeMode,
           locale: nextLocale,
           initialized: true,
         });
@@ -279,6 +364,56 @@ export const useWinThemeStore = create<WinThemeStoreState>()(
           set({ installingUpdate: false });
         }
       },
+
+      updateShellSettings: async (shellSettings) => {
+        set({ busy: true });
+        try {
+          const snap = await winThemeBridge.updateShellSettings(shellSettings);
+          get().hydrateFromSnapshot(snap);
+        } finally {
+          set({ busy: false });
+        }
+      },
+
+      upsertHookExclusion: async (input) => {
+        set({ busy: true });
+        try {
+          const snap = await winThemeBridge.upsertHookExclusion(input);
+          get().hydrateFromSnapshot(snap);
+        } finally {
+          set({ busy: false });
+        }
+      },
+
+      toggleHookExclusion: async (id, enabled) => {
+        set({ busy: true });
+        try {
+          const snap = await winThemeBridge.toggleHookExclusion(id, enabled);
+          get().hydrateFromSnapshot(snap);
+        } finally {
+          set({ busy: false });
+        }
+      },
+
+      deleteHookExclusion: async (id) => {
+        set({ busy: true });
+        try {
+          const snap = await winThemeBridge.deleteHookExclusion(id);
+          get().hydrateFromSnapshot(snap);
+        } finally {
+          set({ busy: false });
+        }
+      },
+
+      emergencyRestoreShell: async () => {
+        set({ busy: true });
+        try {
+          const snap = await winThemeBridge.emergencyRestoreShell();
+          get().hydrateFromSnapshot(snap);
+        } finally {
+          set({ busy: false });
+        }
+      },
     }),
     {
       name: "wintheme.ui.store.v1",
@@ -288,6 +423,9 @@ export const useWinThemeStore = create<WinThemeStoreState>()(
         locale: state.locale,
         uiPalette: state.uiPalette,
         appThemeMode: state.appThemeMode,
+        uiSurfaceStyle: state.uiSurfaceStyle,
+        liquidGlassFrost: state.liquidGlassFrost,
+        antiFreezeGuard: state.antiFreezeGuard,
         activeTab: state.activeTab,
       }),
     }

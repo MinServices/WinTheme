@@ -1,11 +1,22 @@
 use serde::{Deserialize, Serialize};
 
+use super::settings_models::{UiPaletteId, UiSurfaceStyle};
+
 /// Light or dark appearance polarity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     Light,
     Dark,
+}
+
+/// System-wide styling scope applied alongside a custom or Liquid Glass theme.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsGlassPreset {
+    #[default]
+    Standard,
+    LiquidGlassFull,
 }
 
 /// Origin category of an installed Windows `.theme` file.
@@ -97,6 +108,14 @@ pub struct CustomThemeRecord {
     pub sound_scheme: String,
     pub tags: Vec<String>,
     pub exported_theme_path: String,
+    #[serde(default)]
+    pub glass_surface_style: Option<UiSurfaceStyle>,
+    #[serde(default)]
+    pub glass_frost: Option<u8>,
+    #[serde(default)]
+    pub ui_palette: Option<UiPaletteId>,
+    #[serde(default)]
+    pub windows_style_preset: WindowsGlassPreset,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -119,6 +138,14 @@ pub struct CustomThemeUpsertInput {
     pub cursor_scheme: String,
     pub sound_scheme: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub glass_surface_style: Option<UiSurfaceStyle>,
+    #[serde(default)]
+    pub glass_frost: Option<u8>,
+    #[serde(default)]
+    pub ui_palette: Option<UiPaletteId>,
+    #[serde(default)]
+    pub windows_style_preset: WindowsGlassPreset,
 }
 
 /// Live Windows appearance and context status snapshot read from Win32 APIs.
@@ -132,6 +159,8 @@ pub struct LiveSystemAppearance {
     pub enable_transparency: bool,
     pub current_wallpaper: String,
     pub current_theme_path: String,
+    #[serde(default)]
+    pub taskbar_centered: bool,
     pub on_battery: bool,
     pub is_fullscreen_busy: bool,
 }

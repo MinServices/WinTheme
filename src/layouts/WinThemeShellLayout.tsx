@@ -13,13 +13,22 @@ interface WinThemeShellLayoutProps {
 export const WinThemeShellLayout: React.FC<WinThemeShellLayoutProps> = ({
   children,
 }) => {
-  const { uiPalette, appThemeMode } = useWinTheme();
+  const { uiPalette, appThemeMode, uiSurfaceStyle, liquidGlassFrost, activeGlassSafeMode } =
+    useWinTheme();
+  const rootStyle = {
+    ["--glass-frost" as string]: String(
+      Math.max(0, Math.min(100, Math.round(liquidGlassFrost))) / 100
+    ),
+  };
 
   return (
     <div
       className="wintheme-shell-root wintheme-atmosphere"
       data-theme={uiPalette}
       data-app-mode={appThemeMode}
+      data-surface={uiSurfaceStyle}
+      data-glass-safe={activeGlassSafeMode ? "lite" : "normal"}
+      style={rootStyle}
     >
       <TopTitleBar />
 

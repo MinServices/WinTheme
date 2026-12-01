@@ -5,6 +5,7 @@ use crate::domain::settings_models::{AppFullSnapshot, AppSettings, UpdateCheckRe
 use crate::domain::WinThemeError;
 use crate::services::app_container::AppContainer;
 use crate::services::updater_service;
+use crate::services::win32_appearance_service::sync_window_glass_from_container;
 
 #[tauri::command]
 pub fn update_app_settings(
@@ -17,6 +18,7 @@ pub fn update_app_settings(
         &app,
         snap.app_settings.language,
     );
+    sync_window_glass_from_container(&app, state.inner());
     Ok(snap)
 }
 
@@ -30,9 +32,12 @@ pub fn capture_snapshot_now(
 
 #[tauri::command]
 pub async fn rollback_last_snapshot(
+    app: tauri::AppHandle,
     state: State<'_, AppContainer>,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    run_blocking(state, |c| c.rollback_last_snapshot()).await
+    let snap = run_blocking(state.clone(), |c| c.rollback_last_snapshot()).await?;
+    sync_window_glass_from_container(&app, state.inner());
+    Ok(snap)
 }
 
 #[tauri::command]

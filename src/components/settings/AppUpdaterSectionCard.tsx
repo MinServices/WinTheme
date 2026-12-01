@@ -148,7 +148,7 @@ export const AppUpdaterSectionCard: React.FC<AppUpdaterSectionCardProps> = ({
               </div>
             ) : (
               <p className="flex items-center gap-1.5 text-muted-foreground">
-                <Icon icon="lucide:check" className="size-3.5 text-emerald-400" />
+                <Icon icon="lucide:check" className="size-3.5 text-emerald-700 dark:text-emerald-400" />
                 <span>
                   {lastUpdateCheck.statusMessage.includes("404")
                     ? t("settings.updateNoReleaseBanner", { status: "HTTP 404" })

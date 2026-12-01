@@ -1,0 +1,227 @@
+/* Unified Liquid Glass & Mica Optical System (layered over Windows 11 DWM backdrop).
+ * Portals inherit data-surface, data-app-mode, data-theme, and --glass-frost from <html>.
+ */
+
+:root {
+  --glass-frost: 0.52;
+  --glass-blur-px: calc(10px + var(--glass-frost, 0.52) * 18px);
+  --glass-sat: calc(145% + var(--glass-frost, 0.52) * 45%);
+}
+
+html[data-surface="liquid_glass"],
+html[data-surface="mica"],
+html[data-surface="liquid_glass"] body,
+html[data-surface="mica"] body {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Dark polarity tokens (palette-tinted via --color-paper / --color-paper-2) */
+html[data-app-mode="dark"] {
+  --glass-shell-bg: color-mix(in srgb, var(--color-paper) calc(12% + var(--glass-frost, 0.52) * 42%), transparent);
+  --glass-mica-shell-bg: color-mix(in srgb, var(--color-paper) calc(34% + var(--glass-frost, 0.52) * 38%), transparent);
+  --glass-header-bg: color-mix(in srgb, var(--color-paper-2) calc(26% + var(--glass-frost, 0.52) * 44%), rgba(255, 255, 255, 0.04));
+  --glass-sidebar-bg: color-mix(in srgb, var(--color-paper-2) calc(22% + var(--glass-frost, 0.52) * 44%), transparent);
+  --glass-card-bg: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-paper-2) calc(28% + var(--glass-frost, 0.52) * 44%), rgba(255, 255, 255, 0.07)) 0%,
+    color-mix(in srgb, var(--color-paper-2) calc(22% + var(--glass-frost, 0.52) * 46%), rgba(10, 15, 28, 0.14)) 100%
+  );
+  --glass-inset-bg: color-mix(in srgb, var(--color-paper) calc(24% + var(--glass-frost, 0.52) * 38%), transparent);
+  --glass-popover-bg: color-mix(in srgb, var(--color-paper-2) calc(70% + var(--glass-frost, 0.52) * 24%), transparent);
+  --glass-pill-bg: rgba(255, 255, 255, calc(0.06 + var(--glass-frost, 0.52) * 0.04));
+  --glass-pill-hover-bg: rgba(255, 255, 255, calc(0.12 + var(--glass-frost, 0.52) * 0.06));
+  --glass-border: rgba(255, 255, 255, calc(0.14 + var(--glass-frost, 0.52) * 0.08));
+  --glass-border-strong: rgba(255, 255, 255, calc(0.24 + var(--glass-frost, 0.52) * 0.10));
+  --glass-specular-top: rgba(255, 255, 255, 0.24);
+  --glass-specular-edge: rgba(255, 255, 255, 0.10);
+  --glass-shadow:
+    inset 0 1px 0 var(--glass-specular-top),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.04),
+    0 12px 32px -12px rgba(2, 6, 23, 0.52);
+}
+
+/* Light polarity tokens (high contrast frosted glass across 5 palettes) */
+html[data-app-mode="light"] {
+  --glass-shell-bg: color-mix(in srgb, var(--color-paper) calc(38% + var(--glass-frost, 0.52) * 44%), transparent);
+  --glass-mica-shell-bg: color-mix(in srgb, var(--color-paper) calc(52% + var(--glass-frost, 0.52) * 36%), transparent);
+  --glass-header-bg: color-mix(in srgb, #ffffff calc(52% + var(--glass-frost, 0.52) * 38%), rgba(240, 246, 255, 0.22));
+  --glass-sidebar-bg: color-mix(in srgb, var(--color-paper-2) calc(48% + var(--glass-frost, 0.52) * 38%), transparent);
+  --glass-card-bg: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, calc(0.54 + var(--glass-frost, 0.52) * 0.34)) 0%,
+    color-mix(in srgb, var(--color-paper-2) calc(46% + var(--glass-frost, 0.52) * 38%), rgba(255, 255, 255, 0.28)) 100%
+  );
+  --glass-inset-bg: color-mix(in srgb, var(--color-paper-2) calc(58% + var(--glass-frost, 0.52) * 30%), transparent);
+  --glass-popover-bg: color-mix(in srgb, #ffffff calc(76% + var(--glass-frost, 0.52) * 18%), rgba(240, 246, 255, 0.45));
+  --glass-pill-bg: rgba(255, 255, 255, calc(0.58 + var(--glass-frost, 0.52) * 0.28));
+  --glass-pill-hover-bg: rgba(255, 255, 255, calc(0.76 + var(--glass-frost, 0.52) * 0.18));
+  --glass-border: rgba(15, 23, 42, 0.15);
+  --glass-border-strong: rgba(255, 255, 255, 0.88);
+  --glass-specular-top: rgba(255, 255, 255, 0.96);
+  --glass-specular-edge: rgba(255, 255, 255, 0.72);
+  --glass-shadow:
+    inset 0 1px 0 var(--glass-specular-top),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.07),
+    0 12px 28px -10px rgba(15, 23, 42, 0.16);
+}
+
+html[data-surface="mica"] {
+  --glass-blur-px: 10px;
+  --glass-sat: 132%;
+}
+
+/* Anti-Freeze Lite Guard: steps down nested WebView blur during video wallpapers / battery / legacy GPUs */
+html[data-glass-safe="lite"] {
+  --glass-blur-px: 6px;
+  --glass-sat: 120%;
+}
+
+html[data-glass-safe="lite"] [data-slot="card"],
+html[data-glass-safe="lite"] .wintheme-glass-header,
+html[data-glass-safe="lite"] .wintheme-glass-sidebar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Main Desktop Window Backdrop Shell */
+.wintheme-shell-root[data-surface="liquid_glass"] {
+  background-color: var(--glass-shell-bg) !important;
+  background-image:
+    radial-gradient(840px 400px at 86% -6%, var(--launcher-glow-1), transparent 62%),
+    radial-gradient(720px 380px at 10% 106%, var(--launcher-glow-2), transparent 60%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.06) 0%, transparent 42%) !important;
+  border: 1px solid var(--glass-border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular-top),
+    inset 1px 0 0 var(--glass-specular-edge);
+}
+
+.wintheme-shell-root[data-surface="mica"] {
+  background-color: var(--glass-mica-shell-bg) !important;
+  background-image:
+    radial-gradient(700px 340px at 14% 0%, var(--launcher-glow-1), transparent 64%) !important;
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-specular-top);
+}
+
+/* Header & Sidebar Translucent Chrome */
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) .wintheme-glass-header {
+  background: var(--glass-header-bg) !important;
+  border-color: var(--glass-border) !important;
+  backdrop-filter: blur(var(--glass-blur-px)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-px)) saturate(var(--glass-sat));
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular-top),
+    0 6px 20px -10px rgba(2, 6, 23, 0.22);
+}
+
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) .wintheme-glass-sidebar {
+  background: var(--glass-sidebar-bg) !important;
+  border-color: var(--glass-border) !important;
+  backdrop-filter: blur(var(--glass-blur-px)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-px)) saturate(var(--glass-sat));
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Interactive Liquid Glass Capsules & Navigation Pills */
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) .wintheme-glass-pill {
+  background-color: var(--glass-pill-bg) !important;
+  border-color: var(--glass-border) !important;
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular-edge),
+    0 4px 14px -6px rgba(2, 6, 23, 0.25);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) .wintheme-glass-pill:hover {
+  background-color: var(--glass-pill-hover-bg) !important;
+  border-color: var(--glass-border-strong) !important;
+}
+
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) .wintheme-glass-nav-pill.is-selected {
+  background:
+    linear-gradient(135deg, var(--launcher-glow-1), rgba(255, 255, 255, 0.06)),
+    var(--glass-pill-bg) !important;
+  border-color: color-mix(in oklab, var(--color-accent) 48%, transparent) !important;
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular-top),
+    0 6px 18px -8px color-mix(in oklab, var(--color-accent) 45%, transparent);
+}
+
+/* Cards, Subcards, Dialogs & Popovers */
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) [data-slot="card"] {
+  background: var(--glass-card-bg) !important;
+  border-color: var(--glass-border) !important;
+  backdrop-filter: blur(var(--glass-blur-px)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-px)) saturate(var(--glass-sat));
+  box-shadow: var(--glass-shadow);
+  transition:
+    border-color var(--dur-med) var(--ease-out),
+    box-shadow var(--dur-med) var(--ease-out),
+    background var(--dur-med) var(--ease-out);
+}
+
+html[data-surface="liquid_glass"] [data-slot="card"]:hover {
+  border-color: var(--glass-border-strong) !important;
+}
+
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) .wintheme-glass-subcard {
+  background-color: var(--glass-inset-bg) !important;
+  border-color: var(--glass-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) :is(
+  [data-slot="dialog-content"],
+  [data-slot="alert-dialog-content"],
+  [data-slot="popover-content"],
+  [data-slot="select-content"],
+  [data-slot="dropdown-menu-content"]
+) {
+  background-color: var(--glass-popover-bg) !important;
+  border-color: var(--glass-border-strong) !important;
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular-top),
+    0 24px 48px -14px rgba(2, 6, 23, 0.45);
+}
+
+/* Solid fallback ensures zero blur overhead */
+.wintheme-shell-root[data-surface="solid"],
+.wintheme-shell-root[data-surface="solid"] > header,
+.wintheme-shell-root[data-surface="solid"] aside,
+.wintheme-shell-root[data-surface="solid"] [data-slot="card"] {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Translucent scrollbar matching active glass mode */
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html:is([data-surface="liquid_glass"], [data-surface="mica"]) ::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  background-color: var(--glass-border-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html * {
+    transition-duration: 0.01ms !important;
+  }
+}

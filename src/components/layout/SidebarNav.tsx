@@ -45,7 +45,7 @@ export const SidebarNav: React.FC = () => {
   };
 
   return (
-    <aside className="flex w-full shrink-0 flex-col justify-between gap-3 border-b border-border/80 bg-card/60 p-3 md:w-64 md:border-r md:border-b-0">
+    <aside className="wintheme-glass-sidebar flex w-full shrink-0 flex-col justify-between gap-3 border-b border-border/80 bg-card/60 p-3 md:w-64 md:border-r md:border-b-0">
       <div className="flex flex-col gap-1.5">
         <div className="px-2 pb-1 pt-0.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
           {t("nav.heading")}
@@ -68,9 +68,9 @@ export const SidebarNav: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                  className={`wintheme-glass-nav-pill flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
                     selected
-                      ? "border-primary/45 bg-primary/10 text-foreground shadow-[var(--shadow-soft-xs)]"
+                      ? "is-selected border-primary/45 bg-primary/10 text-foreground shadow-[var(--shadow-soft-xs)]"
                       : "border-transparent bg-transparent text-muted-foreground hover:border-border/70 hover:bg-background/50 hover:text-foreground"
                   }`}
                 >
@@ -107,7 +107,7 @@ export const SidebarNav: React.FC = () => {
       </div>
 
       {solar && (
-        <div className="hidden rounded-xl border border-border/80 bg-background/60 p-3 md:block">
+        <div className="wintheme-glass-subcard hidden rounded-xl border border-border/80 bg-background/60 p-3 md:block">
           <div className="flex items-center justify-between text-[11px] font-semibold text-foreground">
             <span className="flex items-center gap-1.5">
               <Icon icon="lucide:clock" className="size-3.5 text-primary" />
@@ -119,7 +119,7 @@ export const SidebarNav: React.FC = () => {
               <div className="flex items-center gap-1 text-muted-foreground">
                 <Icon
                   icon={isCustomTime ? "lucide:sun" : "lucide:sunrise"}
-                  className="size-3 shrink-0 text-amber-400"
+                  className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
                 />
                 <span className="truncate">
                   {isCustomTime
@@ -135,7 +135,7 @@ export const SidebarNav: React.FC = () => {
               <div className="flex items-center gap-1 text-muted-foreground">
                 <Icon
                   icon={isCustomTime ? "lucide:moon" : "lucide:sunset"}
-                  className="size-3 shrink-0 text-indigo-400"
+                  className="size-3 shrink-0 text-indigo-600 dark:text-indigo-400"
                 />
                 <span className="truncate">
                   {isCustomTime

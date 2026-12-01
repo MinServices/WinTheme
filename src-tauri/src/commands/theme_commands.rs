@@ -5,7 +5,9 @@ use crate::domain::settings_models::AppFullSnapshot;
 use crate::domain::theme_models::{CustomThemeRecord, CustomThemeUpsertInput, ThemeMode};
 use crate::domain::WinThemeError;
 use crate::services::app_container::AppContainer;
-use crate::services::win32_appearance_service::{pick_file_with_dialog, DialogFilterKind};
+use crate::services::win32_appearance_service::{
+    pick_file_with_dialog, sync_window_glass_from_container, DialogFilterKind,
+};
 
 #[tauri::command]
 pub fn get_full_snapshot(state: State<'_, AppContainer>) -> Result<AppFullSnapshot, WinThemeError> {
@@ -21,19 +23,25 @@ pub fn rescan_system_themes(
 
 #[tauri::command]
 pub async fn apply_builtin_theme(
+    app: tauri::AppHandle,
     state: State<'_, AppContainer>,
     theme_id: String,
     method: String,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    run_blocking(state, move |c| c.apply_builtin_theme(&theme_id, &method)).await
+    let snap = run_blocking(state.clone(), move |c| c.apply_builtin_theme(&theme_id, &method)).await?;
+    sync_window_glass_from_container(&app, state.inner());
+    Ok(snap)
 }
 
 #[tauri::command]
 pub async fn switch_quick_mode(
+    app: tauri::AppHandle,
     state: State<'_, AppContainer>,
     mode: ThemeMode,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    run_blocking(state, move |c| c.switch_quick_mode(mode)).await
+    let snap = run_blocking(state.clone(), move |c| c.switch_quick_mode(mode)).await?;
+    sync_window_glass_from_container(&app, state.inner());
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -54,11 +62,14 @@ pub fn delete_custom_themes(
 
 #[tauri::command]
 pub async fn apply_custom_theme(
+    app: tauri::AppHandle,
     state: State<'_, AppContainer>,
     id: String,
     phase: Option<ThemeMode>,
 ) -> Result<AppFullSnapshot, WinThemeError> {
-    run_blocking(state, move |c| c.apply_custom_theme(&id, phase)).await
+    let snap = run_blocking(state.clone(), move |c| c.apply_custom_theme(&id, phase)).await?;
+    sync_window_glass_from_container(&app, state.inner());
+    Ok(snap)
 }
 
 #[tauri::command]

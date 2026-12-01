@@ -3,6 +3,19 @@ export type BuiltinThemeCategory = "system" | "ease_of_access" | "user_installed
 export type WallpaperFitStyle = "fill" | "fit" | "stretch" | "tile" | "center" | "span";
 export type AutoSwitchMode = "off" | "sunset_sunrise" | "custom_time";
 export type UiPaletteId = "default" | "ocean" | "emerald" | "amber" | "violet";
+export type UiSurfaceStyle = "solid" | "liquid_glass" | "mica";
+export type WindowsGlassPreset = "standard" | "liquid_glass_full";
+export type DockPosition = "bottom" | "left" | "right";
+export type ExclusionMatchKind =
+  | "process_name"
+  | "exact_path"
+  | "folder_prefix"
+  | "window_class";
+export type RunningAppProtection =
+  | "eligible"
+  | "excluded_by_user"
+  | "protected_core_or_game"
+  | "protected_admin";
 export type WinThemeNavTab = "overview" | "system-themes" | "custom-themes" | "auto-switch" | "settings";
 
 export interface WindowsBuiltinThemeDto {
@@ -39,6 +52,10 @@ export interface CustomThemeRecordDto {
   soundScheme: string;
   tags: string[];
   exportedThemePath: string;
+  glassSurfaceStyle?: UiSurfaceStyle | null;
+  glassFrost?: number | null;
+  uiPalette?: UiPaletteId | null;
+  windowsStylePreset?: WindowsGlassPreset;
   createdAt: string;
   updatedAt: string;
 }
@@ -58,6 +75,10 @@ export interface CustomThemeUpsertInput {
   cursorScheme: string;
   soundScheme: string;
   tags: string[];
+  glassSurfaceStyle?: UiSurfaceStyle | null;
+  glassFrost?: number | null;
+  uiPalette?: UiPaletteId | null;
+  windowsStylePreset?: WindowsGlassPreset;
 }
 
 export interface LiveSystemAppearanceDto {
@@ -68,6 +89,7 @@ export interface LiveSystemAppearanceDto {
   enableTransparency: boolean;
   currentWallpaper: string;
   currentThemePath: string;
+  taskbarCentered?: boolean;
   onBattery: boolean;
   isFullscreenBusy: boolean;
 }
@@ -117,6 +139,9 @@ export interface AppSettingsDto {
   appThemeMode: ThemeMode;
   autoCheckUpdates: boolean;
   updateFeedUrl: string;
+  uiSurfaceStyle: UiSurfaceStyle;
+  liquidGlassFrost: number;
+  antiFreezeGuard: boolean;
   updatedAt: string;
 }
 
@@ -149,4 +174,66 @@ export interface AppFullSnapshotDto {
   cursorSchemes: string[];
   soundSchemes: string[];
   lastAutoEventMessage: string;
+  activeGlassSafeMode?: boolean;
+  shellSettings?: ShellSettingsDto;
+  hookExclusions?: HookExclusionRuleDto[];
+  shellRuntimeStatus?: ShellRuntimeStatusDto;
+}
+
+export interface ShellSettingsDto {
+  glassShellEnabled: boolean;
+  windowChromeHookEnabled: boolean;
+  topMenubarEnabled: boolean;
+  dockPosition: DockPosition;
+  dockIconSize: number;
+  dockMagnification: boolean;
+  dockAutoHide: boolean;
+  dockSmartHide: boolean;
+  glassRefractionStrength: number;
+  chromeRoundedCorners: boolean;
+  dialogThemingEnabled: boolean;
+  gameModeAutoPause: boolean;
+  updatedAt: string;
+}
+
+export interface HookExclusionRuleDto {
+  id: string;
+  matchKind: ExclusionMatchKind;
+  pattern: string;
+  displayName: string;
+  reason: string;
+  enabled: boolean;
+  isPreset: boolean;
+  presetGroup: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HookExclusionUpsertInput {
+  id?: string | null;
+  matchKind: ExclusionMatchKind;
+  pattern: string;
+  displayName: string;
+  reason: string;
+  enabled: boolean;
+}
+
+export interface RunningAppCandidateDto {
+  pid: number;
+  exeName: string;
+  exePath: string;
+  windowClass: string;
+  windowTitle: string;
+  protection: RunningAppProtection;
+  matchedRuleId?: string | null;
+}
+
+export interface ShellRuntimeStatusDto {
+  shellRunning: boolean;
+  watchdogRunning: boolean;
+  shellBinaryReady: boolean;
+  hookDllsReady: boolean;
+  activeHooksCount: number;
+  exclusionRulesActive: number;
+  hotkeyHint: string;
 }

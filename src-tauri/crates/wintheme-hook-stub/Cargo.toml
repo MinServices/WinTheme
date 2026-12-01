@@ -1,0 +1,24 @@
+[package]
+name = "wintheme-hook-stub"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-CRT fixed WH_GETMESSAGE hook stub DLL (x64 & x86) for WinTheme"
+
+[workspace]
+
+[lib]
+name = "wintheme_hook_stub"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows-targets = "0.52"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"

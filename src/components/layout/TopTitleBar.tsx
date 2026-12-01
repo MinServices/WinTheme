@@ -8,17 +8,54 @@ import { AppTooltip } from "@/components/layout/AppTooltip";
 import { UI_PALETTES, useWinTheme } from "@/lib/WinThemeProvider";
 import { winThemeBridge } from "@/lib/tauriBridge";
 import { useWinThemeStore } from "@/stores/useWinThemeStore";
+import { UiSurfaceStyle } from "@/types/wintheme";
 import { parseError } from "@/utils/systemUtil";
 
+const SURFACE_CYCLE: Record<UiSurfaceStyle, UiSurfaceStyle> = {
+  liquid_glass: "mica",
+  mica: "solid",
+  solid: "liquid_glass",
+};
+
+const SURFACE_META: Record<UiSurfaceStyle, { icon: string; labelKey: string }> = {
+  liquid_glass: { icon: "lucide:sparkles", labelKey: "app.surfaceLiquidGlassShort" },
+  mica: { icon: "lucide:layers", labelKey: "app.surfaceMicaShort" },
+  solid: { icon: "lucide:square", labelKey: "app.surfaceSolidShort" },
+};
+
 export const TopTitleBar: React.FC = () => {
-  const { locale, uiPalette, appThemeMode, t, toggleLocale, changePalette, toggleAppThemeMode } =
-    useWinTheme();
+  const {
+    locale,
+    uiPalette,
+    appThemeMode,
+    uiSurfaceStyle,
+    t,
+    toggleLocale,
+    changePalette,
+    toggleAppThemeMode,
+    changeSurfaceStyle,
+  } = useWinTheme();
   const snapshot = useWinThemeStore((s) => s.snapshot);
   const busy = useWinThemeStore((s) => s.busy);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const autoEnabled = snapshot?.scheduleConfig.enabled ?? false;
-  const appVersion = snapshot?.appVersion ?? "0.1.4";
+  const appVersion = snapshot?.appVersion ?? "0.2.0";
+  const surfaceInfo = SURFACE_META[uiSurfaceStyle];
+
+  const handleCycleSurface = async () => {
+    const nextSurface = SURFACE_CYCLE[uiSurfaceStyle];
+    try {
+      await changeSurfaceStyle(nextSurface);
+      toast.success(
+        t("message.surfaceStyleChanged", {
+          style: t(SURFACE_META[nextSurface].labelKey),
+        })
+      );
+    } catch (err) {
+      toast.error(parseError(err));
+    }
+  };
 
   const handleToggleAppTheme = async () => {
     try {
@@ -44,7 +81,7 @@ export const TopTitleBar: React.FC = () => {
 
   return (
     <header
-      className="z-[var(--z-sticky-nav)] flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-card/90 px-4 shadow-[var(--shadow-soft-xs)] sm:px-5"
+      className="wintheme-glass-header z-[var(--z-sticky-nav)] flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-card/90 px-4 shadow-[var(--shadow-soft-xs)] sm:px-5"
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest("button, a")) return;
         void handleToggleFullscreen();
@@ -87,7 +124,7 @@ export const TopTitleBar: React.FC = () => {
 
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <div
-          className="hidden items-center gap-1.5 rounded-full border border-border/80 bg-background/80 px-2.5 py-1.5 shadow-inner sm:inline-flex"
+          className="wintheme-glass-pill hidden items-center gap-1.5 rounded-full border border-border/80 bg-background/80 px-2.5 py-1.5 shadow-inner sm:inline-flex"
           role="group"
           aria-label={t("app.paletteLabel")}
         >
@@ -112,10 +149,24 @@ export const TopTitleBar: React.FC = () => {
           variant="outline"
           size="xs"
           disabled={busy}
+          tooltip={t("app.surfaceToggleTooltip")}
+          onClick={() => void handleCycleSurface()}
+          aria-label={t("app.surfaceToggleTooltip")}
+          className="wintheme-glass-pill gap-1.5 whitespace-nowrap rounded-full text-xs font-semibold shadow-[var(--shadow-soft-xs)]"
+        >
+          <Icon icon={surfaceInfo.icon} className="size-3.5 text-primary" />
+          <span className="hidden lg:inline">{t(surfaceInfo.labelKey)}</span>
+        </Button>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={busy}
           tooltip={t("app.appThemeTooltip")}
           onClick={() => void handleToggleAppTheme()}
           aria-label={t("app.appThemeTooltip")}
-          className="gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold shadow-[var(--shadow-soft-xs)]"
+          className="wintheme-glass-pill gap-1.5 whitespace-nowrap rounded-lg text-xs font-semibold shadow-[var(--shadow-soft-xs)]"
         >
           <Icon
             icon={appThemeMode === "light" ? "lucide:sun" : "lucide:moon"}

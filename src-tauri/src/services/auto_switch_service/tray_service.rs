@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
@@ -16,6 +18,8 @@ const MENU_TOGGLE_AUTO: &str = "tray_toggle_auto";
 const MENU_PAUSE_1H: &str = "tray_pause_1h";
 const MENU_ROLLBACK: &str = "tray_rollback_snapshot";
 const MENU_QUIT: &str = "tray_quit_app";
+
+static TRAY_ACTION_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Localized text table for System Tray tooltip and context menu items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,11 +190,13 @@ fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
                 }
             });
         }
-        MENU_LIGHT => emit_if_ok(app, container.switch_quick_mode(ThemeMode::Light)),
-        MENU_DARK => emit_if_ok(app, container.switch_quick_mode(ThemeMode::Dark)),
-        MENU_TOGGLE_AUTO => emit_if_ok(app, container.toggle_auto_switch_from_tray()),
-        MENU_PAUSE_1H => emit_if_ok(app, container.pause_auto_switch(1)),
-        MENU_ROLLBACK => emit_if_ok(app, container.rollback_last_snapshot()),
+        MENU_LIGHT => spawn_tray_theme_task(app, container, |c| c.switch_quick_mode(ThemeMode::Light)),
+        MENU_DARK => spawn_tray_theme_task(app, container, |c| c.switch_quick_mode(ThemeMode::Dark)),
+        MENU_TOGGLE_AUTO => {
+            spawn_tray_theme_task(app, container, |c| c.toggle_auto_switch_from_tray())
+        }
+        MENU_PAUSE_1H => spawn_tray_theme_task(app, container, |c| c.pause_auto_switch(1)),
+        MENU_ROLLBACK => spawn_tray_theme_task(app, container, |c| c.rollback_last_snapshot()),
         MENU_QUIT => {
             container.mark_explicit_quit();
             container.shutdown_all();
@@ -200,13 +206,31 @@ fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
     }
 }
 
-fn emit_if_ok(
-    app: &AppHandle,
-    res: Result<crate::domain::settings_models::AppFullSnapshot, WinThemeError>,
-) {
-    if let Ok(snap) = res {
-        let _ = app.emit("wintheme://state-updated", &snap);
+fn spawn_tray_theme_task<F>(app: &AppHandle, container: AppContainer, op: F)
+where
+    F: FnOnce(AppContainer) -> Result<crate::domain::settings_models::AppFullSnapshot, WinThemeError>
+        + Send
+        + 'static,
+{
+    if TRAY_ACTION_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
     }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = tauri::async_runtime::spawn_blocking(move || op(container)).await;
+        TRAY_ACTION_IN_FLIGHT.store(false, Ordering::SeqCst);
+        if let Ok(Ok(snap)) = result {
+            let state_ref = app_handle.state::<AppContainer>();
+            crate::services::win32_appearance_service::sync_window_glass_from_container(
+                &app_handle,
+                state_ref.inner(),
+            );
+            let _ = app_handle.emit("wintheme://state-updated", &snap);
+        }
+    });
 }
 
 fn map_tauri_err(err: tauri::Error) -> WinThemeError {

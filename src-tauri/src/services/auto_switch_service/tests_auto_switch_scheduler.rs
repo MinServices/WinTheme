@@ -12,6 +12,7 @@ fn sample_appearance(system_uses_light: bool, on_battery: bool, fullscreen: bool
         enable_transparency: true,
         current_wallpaper: String::new(),
         current_theme_path: String::new(),
+        taskbar_centered: false,
         on_battery,
         is_fullscreen_busy: fullscreen,
     }

@@ -31,6 +31,11 @@ export const createCustomThemeSchema = (
     cursorScheme: z.string().max(120, t("label.maxLength")),
     soundScheme: z.string().max(120, t("label.maxLength")),
     tagsText: z.string().max(160, t("label.maxLength")),
+    glassSurfaceStyle: z.enum(["inherit", "liquid_glass", "mica", "solid"]),
+    glassFrostCustom: z.boolean(),
+    glassFrost: z.number().int().min(0).max(100),
+    uiPalette: z.enum(["inherit", "default", "ocean", "emerald", "amber", "violet"]),
+    windowsStylePreset: z.enum(["standard", "liquid_glass_full"]),
   });
 
 export type CustomThemeFormValues = z.infer<

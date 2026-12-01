@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::schedule_models::{AutoSwitchConfig, SolarScheduleComputation};
+use super::shell_models::{HookExclusionRule, ShellRuntimeStatus, ShellSettings};
 use super::theme_models::{
     AppearanceSnapshot, CustomThemeRecord, LiveSystemAppearance, ThemeMode, WindowsBuiltinTheme,
 };
@@ -18,6 +19,27 @@ fn default_auto_check_updates() -> bool {
 
 fn default_update_feed_url() -> String {
     DEFAULT_GITHUB_RELEASE_URL.to_string()
+}
+
+fn default_ui_surface_style() -> UiSurfaceStyle {
+    UiSurfaceStyle::Solid
+}
+
+fn default_liquid_glass_frost() -> u8 {
+    52
+}
+
+fn default_anti_freeze_guard() -> bool {
+    true
+}
+
+/// Window backdrop surface style for WinTheme itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiSurfaceStyle {
+    Solid,
+    LiquidGlass,
+    Mica,
 }
 
 /// UI accent palette options for the WinTheme window itself.
@@ -55,6 +77,12 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     #[serde(default = "default_update_feed_url")]
     pub update_feed_url: String,
+    #[serde(default = "default_ui_surface_style")]
+    pub ui_surface_style: UiSurfaceStyle,
+    #[serde(default = "default_liquid_glass_frost")]
+    pub liquid_glass_frost: u8,
+    #[serde(default = "default_anti_freeze_guard")]
+    pub anti_freeze_guard: bool,
     pub updated_at: String,
 }
 
@@ -70,6 +98,9 @@ impl Default for AppSettings {
             app_theme_mode: ThemeMode::Dark,
             auto_check_updates: true,
             update_feed_url: DEFAULT_GITHUB_RELEASE_URL.to_string(),
+            ui_surface_style: default_ui_surface_style(),
+            liquid_glass_frost: default_liquid_glass_frost(),
+            anti_freeze_guard: default_anti_freeze_guard(),
             updated_at: super::iso8601_now(),
         }
     }
@@ -110,4 +141,12 @@ pub struct AppFullSnapshot {
     pub cursor_schemes: Vec<String>,
     pub sound_schemes: Vec<String>,
     pub last_auto_event_message: String,
+    #[serde(default)]
+    pub active_glass_safe_mode: bool,
+    #[serde(default)]
+    pub shell_settings: ShellSettings,
+    #[serde(default)]
+    pub hook_exclusions: Vec<HookExclusionRule>,
+    #[serde(default)]
+    pub shell_runtime_status: ShellRuntimeStatus,
 }

@@ -74,8 +74,13 @@ pub fn spawn_background_scheduler(app: AppHandle) {
 
 fn run_scheduler_tick(app: &AppHandle) {
     let container = app.state::<AppContainer>().inner().clone();
+    container.heal_glass_shell_if_needed();
     if let Ok((changed, snapshot)) = container.evaluate_auto_switch_tick(false) {
         if changed {
+            crate::services::win32_appearance_service::sync_window_glass_from_container(
+                app,
+                &container,
+            );
             let _ = app.emit("wintheme://state-updated", &snapshot);
         }
     }

@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "wintheme"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "reqwest 0.12.28",
  "rusqlite",
@@ -4621,6 +4621,40 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows 0.58.0",
+ "wintheme-ipc",
+]
+
+[[package]]
+name = "wintheme-hook-host32"
+version = "0.1.0"
+dependencies = [
+ "windows 0.58.0",
+ "wintheme-ipc",
+]
+
+[[package]]
+name = "wintheme-hook-payload"
+version = "0.1.0"
+dependencies = [
+ "windows 0.58.0",
+ "wintheme-ipc",
+]
+
+[[package]]
+name = "wintheme-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "wintheme-shell"
+version = "0.1.0"
+dependencies = [
+ "windows 0.58.0",
+ "wintheme-ipc",
 ]
 
 [[package]]

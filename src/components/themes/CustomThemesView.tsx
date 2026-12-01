@@ -32,7 +32,7 @@ import {
 } from "@/types/wintheme";
 import { formatTime, parseError } from "@/utils/systemUtil";
 
-type CustomThemeFilter = "all" | "light" | "dark";
+type CustomThemeFilter = "all" | "light" | "dark" | "glass_full";
 type CustomMediaFilter = "all" | "image" | "gif" | "video";
 type CustomThemeSort =
   | "updated_desc"
@@ -124,6 +124,13 @@ export const CustomThemesView: React.FC = () => {
     const matching = customThemes.filter((item) => {
       if (filter === "light" && item.systemMode !== "light") return false;
       if (filter === "dark" && item.systemMode !== "dark") return false;
+      if (
+        filter === "glass_full" &&
+        item.windowsStylePreset !== "liquid_glass_full" &&
+        !item.glassSurfaceStyle
+      ) {
+        return false;
+      }
       if (mediaFilter !== "all" && classifyThemeMedia(item) !== mediaFilter) {
         return false;
       }
@@ -141,7 +148,11 @@ export const CustomThemesView: React.FC = () => {
   const handleApplyPhase = async (item: CustomThemeRecordDto, phase: ThemeMode) => {
     try {
       await applyCustomTheme(item.id, phase);
-      toast.success(t("message.themeApplied", { name: item.name }));
+      toast.success(
+        item.windowsStylePreset === "liquid_glass_full"
+          ? t("message.themeAppliedFullGlass", { name: item.name })
+          : t("message.themeApplied", { name: item.name })
+      );
     } catch (err) {
       toast.error(parseError(err));
     }
@@ -195,6 +206,7 @@ export const CustomThemesView: React.FC = () => {
 
   const filterButtons: Array<{ id: CustomThemeFilter; label: string }> = [
     { id: "all", label: t("systemThemes.filterAll") },
+    { id: "glass_full", label: t("customThemes.filterGlassFull") },
     { id: "light", label: t("systemThemes.filterLight") },
     { id: "dark", label: t("systemThemes.filterDark") },
   ];
@@ -383,7 +395,24 @@ export const CustomThemesView: React.FC = () => {
                 mode={item.systemMode}
                 fitStyle={item.wallpaperStyle}
                 heightClass="h-36"
-              />
+              >
+                {(item.windowsStylePreset === "liquid_glass_full" ||
+                  item.glassSurfaceStyle) && (
+                  <div className="pointer-events-none absolute inset-x-2.5 bottom-7 flex justify-start">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-white/30 bg-slate-950/60 px-2.5 py-0.5 text-[10px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32)] backdrop-blur-md">
+                      <Icon icon="lucide:sparkles" className="size-2.5 text-sky-300" />
+                      <span>
+                        {item.windowsStylePreset === "liquid_glass_full"
+                          ? t("customThemes.fullGlassBadge")
+                          : t("app.surfaceLiquidGlassShort")}
+                        {typeof item.glassFrost === "number"
+                          ? ` · ${item.glassFrost}%`
+                          : ""}
+                      </span>
+                    </span>
+                  </div>
+                )}
+              </WallpaperPreviewThumb>
 
               <CardHeader className="pb-2.5 pt-3.5">
                 <CardTitle className="truncate text-sm font-bold" title={item.name}>
@@ -472,7 +501,7 @@ export const CustomThemesView: React.FC = () => {
                       onClick={() => void handleApplyPhase(item, "dark")}
                       className="gap-1 rounded-lg text-[11px]"
                     >
-                      <Icon icon="lucide:moon" className="size-3 text-indigo-400" />
+                      <Icon icon="lucide:moon" className="size-3 text-indigo-600 dark:text-indigo-400" />
                       <span className="truncate">{t("customThemes.applyNightBtn")}</span>
                     </Button>
                   </div>

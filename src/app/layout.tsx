@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { WinThemeShellLayout } from "@/layouts/WinThemeShellLayout";
 import { WinThemeProvider } from "@/lib/WinThemeProvider";
 import "./globals.css";
+import "./styles/liquid-glass.css";
 
 export const metadata: Metadata = {
   title: "WinTheme",

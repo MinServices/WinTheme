@@ -19,6 +19,7 @@ import {
 } from "@min98/ui";
 import { toast } from "sonner";
 import { AppTooltip } from "@/components/layout/AppTooltip";
+import { CustomThemeGlassFields } from "@/components/themes/CustomThemeGlassFields";
 import { useWinTheme } from "@/lib/WinThemeProvider";
 import { winThemeBridge } from "@/lib/tauriBridge";
 import {
@@ -80,6 +81,11 @@ export const CustomThemeEditorModal: React.FC<CustomThemeEditorModalProps> = ({
       cursorScheme: "Windows Default",
       soundScheme: "Windows Default",
       tagsText: "",
+      glassSurfaceStyle: "inherit",
+      glassFrostCustom: false,
+      glassFrost: 52,
+      uiPalette: "inherit",
+      windowsStylePreset: "standard",
     },
   });
 
@@ -100,6 +106,11 @@ export const CustomThemeEditorModal: React.FC<CustomThemeEditorModalProps> = ({
         cursorScheme: editingTheme.cursorScheme || "Windows Default",
         soundScheme: editingTheme.soundScheme || "Windows Default",
         tagsText: editingTheme.tags.join(", "),
+        glassSurfaceStyle: editingTheme.glassSurfaceStyle ?? "inherit",
+        glassFrostCustom: typeof editingTheme.glassFrost === "number",
+        glassFrost: editingTheme.glassFrost ?? 52,
+        uiPalette: editingTheme.uiPalette ?? "inherit",
+        windowsStylePreset: editingTheme.windowsStylePreset ?? "standard",
       });
     } else {
       form.reset({
@@ -116,6 +127,11 @@ export const CustomThemeEditorModal: React.FC<CustomThemeEditorModalProps> = ({
         cursorScheme: cursorSchemes[0] ?? "Windows Default",
         soundScheme: soundSchemes[0] ?? "Windows Default",
         tagsText: "custom, day-night",
+        glassSurfaceStyle: "inherit",
+        glassFrostCustom: false,
+        glassFrost: 52,
+        uiPalette: "inherit",
+        windowsStylePreset: "standard",
       });
     }
   }, [open, editingTheme, form, cursorSchemes, soundSchemes]);
@@ -152,6 +168,11 @@ export const CustomThemeEditorModal: React.FC<CustomThemeEditorModalProps> = ({
       cursorScheme: values.cursorScheme,
       soundScheme: values.soundScheme,
       tags,
+      glassSurfaceStyle:
+        values.glassSurfaceStyle === "inherit" ? null : values.glassSurfaceStyle,
+      glassFrost: values.glassFrostCustom ? values.glassFrost : null,
+      uiPalette: values.uiPalette === "inherit" ? null : values.uiPalette,
+      windowsStylePreset: values.windowsStylePreset,
     };
 
     await onSave(payload);
@@ -492,6 +513,8 @@ export const CustomThemeEditorModal: React.FC<CustomThemeEditorModalProps> = ({
               )}
             />
           </div>
+
+          <CustomThemeGlassFields form={form} />
 
           <div className="flex items-center justify-end gap-2 border-t border-border/70 pt-3">
             <Button

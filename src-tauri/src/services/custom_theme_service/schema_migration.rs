@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{iso8601_now, WinThemeError};
 
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 10;
 const DB_FILE_NAME: &str = "wintheme.db";
 const EMBEDDED_SCHEMA_SQL: &str = include_str!("../../../migrations/schema.sql");
 const EMBEDDED_SEED_SQL: &str = include_str!("../../../migrations/seed_custom_themes.sql");
@@ -93,6 +93,7 @@ pub fn ensure_storage_schema_ready(root_dir: &Path) -> Result<(), WinThemeError>
     let conn = open_sqlite_connection(root_dir)?;
     conn.execute_batch(&schema_sql)?;
     ensure_app_settings_columns(&conn);
+    ensure_custom_themes_columns(&conn);
 
     let applied_version: u32 = conn
         .query_row(
@@ -109,6 +110,13 @@ pub fn ensure_storage_schema_ready(root_dir: &Path) -> Result<(), WinThemeError>
         run_seed_sql_migration(&conn, root_dir, &seed_sql)?;
         if applied_version == 0 {
             migrate_legacy_json_preferences(&conn, root_dir);
+        }
+        // Reset the short-lived v7 forced default back to Classic Solid so Liquid Glass stays opt-in.
+        if applied_version == 7 {
+            let _ = conn.execute(
+                "UPDATE app_settings SET ui_surface_style = 'solid', schema_version = ?1 WHERE id = 1",
+                params![SCHEMA_VERSION],
+            );
         }
         let now = iso8601_now();
         conn.execute(
@@ -146,6 +154,61 @@ fn ensure_app_settings_columns(conn: &Connection) {
     if !has("update_feed_url") {
         let _ = conn.execute(
             "ALTER TABLE app_settings ADD COLUMN update_feed_url TEXT NOT NULL DEFAULT 'https://api.github.com/repos/MinServices/WinTheme/releases/latest'",
+            [],
+        );
+    }
+    if !has("ui_surface_style") {
+        let _ = conn.execute(
+            "ALTER TABLE app_settings ADD COLUMN ui_surface_style TEXT NOT NULL DEFAULT 'solid'",
+            [],
+        );
+    }
+    if !has("liquid_glass_frost") {
+        let _ = conn.execute(
+            "ALTER TABLE app_settings ADD COLUMN liquid_glass_frost INTEGER NOT NULL DEFAULT 52",
+            [],
+        );
+    }
+    if !has("anti_freeze_guard") {
+        let _ = conn.execute(
+            "ALTER TABLE app_settings ADD COLUMN anti_freeze_guard INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
+    }
+}
+
+fn ensure_custom_themes_columns(conn: &Connection) {
+    let existing_cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(custom_themes)")
+        .and_then(|mut stmt| {
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            Ok(names.flatten().collect())
+        })
+        .unwrap_or_default();
+
+    let has = |col: &str| existing_cols.iter().any(|name| name == col);
+
+    if !has("glass_surface_style") {
+        let _ = conn.execute(
+            "ALTER TABLE custom_themes ADD COLUMN glass_surface_style TEXT DEFAULT NULL",
+            [],
+        );
+    }
+    if !has("glass_frost") {
+        let _ = conn.execute(
+            "ALTER TABLE custom_themes ADD COLUMN glass_frost INTEGER DEFAULT NULL",
+            [],
+        );
+    }
+    if !has("ui_palette") {
+        let _ = conn.execute(
+            "ALTER TABLE custom_themes ADD COLUMN ui_palette TEXT DEFAULT NULL",
+            [],
+        );
+    }
+    if !has("windows_style_preset") {
+        let _ = conn.execute(
+            "ALTER TABLE custom_themes ADD COLUMN windows_style_preset TEXT NOT NULL DEFAULT 'standard'",
             [],
         );
     }

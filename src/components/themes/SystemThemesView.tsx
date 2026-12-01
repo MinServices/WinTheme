@@ -252,7 +252,7 @@ export const SystemThemesView: React.FC = () => {
                     {item.isSlideshow && (
                       <Badge
                         variant="secondary"
-                        className="bg-slate-950/75 px-2 py-0.5 text-[10px] text-white"
+                        className="border-white/25 bg-slate-950/60 px-2 py-0.5 text-[10px] text-white backdrop-blur-md"
                       >
                         {t("systemThemes.slideshowBadge")}
                       </Badge>
@@ -260,7 +260,7 @@ export const SystemThemesView: React.FC = () => {
                   </div>
                   <Badge
                     variant="outline"
-                    className="border-white/25 bg-slate-950/75 px-2 py-0.5 text-[10px] text-white"
+                    className="border-white/25 bg-slate-950/60 px-2 py-0.5 text-[10px] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] backdrop-blur-md"
                   >
                     {categoryLabel(item.category)}
                   </Badge>

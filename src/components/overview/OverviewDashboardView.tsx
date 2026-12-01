@@ -196,7 +196,7 @@ export const OverviewDashboardView: React.FC = () => {
               onClick={() => void handleQuickMode("light")}
               className="h-11 justify-start gap-2.5 rounded-xl px-4 text-xs font-semibold"
             >
-              <Icon icon="lucide:sun" className="size-4 text-amber-400" />
+              <Icon icon="lucide:sun" className="size-4 text-amber-600 dark:text-amber-400" />
               <span>{t("overview.switchToLightBtn")}</span>
             </Button>
 
@@ -208,7 +208,7 @@ export const OverviewDashboardView: React.FC = () => {
               onClick={() => void handleQuickMode("dark")}
               className="h-11 justify-start gap-2.5 rounded-xl px-4 text-xs font-semibold"
             >
-              <Icon icon="lucide:moon" className="size-4 text-indigo-400" />
+              <Icon icon="lucide:moon" className="size-4 text-indigo-600 dark:text-indigo-400" />
               <span>{t("overview.switchToDarkBtn")}</span>
             </Button>
 
@@ -270,7 +270,7 @@ export const OverviewDashboardView: React.FC = () => {
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Icon
                     icon={isCustomTime ? "lucide:sun" : "lucide:sunrise"}
-                    className="size-4 text-amber-400"
+                    className="size-4 text-amber-600 dark:text-amber-400"
                   />
                   <span>
                     {isCustomTime
@@ -286,7 +286,7 @@ export const OverviewDashboardView: React.FC = () => {
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Icon
                     icon={isCustomTime ? "lucide:moon" : "lucide:sunset"}
-                    className="size-4 text-indigo-400"
+                    className="size-4 text-indigo-600 dark:text-indigo-400"
                   />
                   <span>
                     {isCustomTime

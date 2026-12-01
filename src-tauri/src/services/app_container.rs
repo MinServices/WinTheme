@@ -4,10 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::domain::schedule_models::{AutoSwitchConfig, AutoSwitchMode};
-use crate::domain::settings_models::{AppFullSnapshot, AppSettings, SupportedLanguage};
+use crate::domain::settings_models::{
+    AppFullSnapshot, AppSettings, SupportedLanguage, UiPaletteId, UiSurfaceStyle,
+};
+use crate::domain::shell_models::{
+    HookExclusionUpsertInput, RunningAppCandidate, ShellSettings,
+};
 use crate::domain::theme_models::{
     AppearanceSnapshot, BuiltinThemeCategory, CustomThemeRecord, CustomThemeUpsertInput,
-    LiveSystemAppearance, ThemeMode, WallpaperFitStyle, WindowsBuiltinTheme,
+    LiveSystemAppearance, ThemeMode, WallpaperFitStyle, WindowsBuiltinTheme, WindowsGlassPreset,
 };
 use crate::domain::{epoch_ms_now, WinThemeError};
 use crate::services::auto_switch_service::auto_switch_scheduler::{
@@ -19,15 +24,26 @@ use crate::services::auto_switch_service::context_guard::{
 use crate::services::auto_switch_service::solar_calculator::{
     compute_solar_schedule, current_local_clock,
 };
+use crate::services::custom_theme_service::shell_store::{
+    delete_hook_exclusion as store_delete_hook_exclusion,
+    list_hook_exclusions as store_list_hook_exclusions,
+    load_shell_settings as store_load_shell_settings,
+    save_shell_settings as store_save_shell_settings,
+    toggle_hook_exclusion as store_toggle_hook_exclusion,
+    upsert_hook_exclusion as store_upsert_hook_exclusion,
+};
 use crate::services::custom_theme_service::{default_wintheme_data_dir, CustomThemeStore};
+use crate::services::glass_shell_service::running_apps::list_running_hook_candidates as scan_running_candidates;
+use crate::services::glass_shell_service::GlassShellCoordinator;
 use crate::services::system_theme_service::{expand_windows_env_vars, scan_windows_themes};
 use crate::services::win32_appearance_service::{
     apply_live_wallpaper_on_desktop, apply_wallpaper_and_broadcast, broadcast_theme_change,
-    classify_wallpaper_media, is_live_desktop_media, launch_native_theme_file,
-    load_wallpaper_preview_data_url, read_current_wallpaper_path, read_cursor_schemes,
-    read_live_appearance_from_registry, read_sound_schemes, read_windows_startup_enabled,
-    stop_live_wallpaper_on_desktop, sync_windows_startup_registry, write_personalize_and_accent,
-    LocalMediaServer, PersonalizeWriteSpec,
+    classify_wallpaper_media, is_dwm_composition_enabled, is_live_desktop_media,
+    launch_native_theme_file, load_wallpaper_preview_data_url, read_current_wallpaper_path,
+    read_cursor_schemes, read_live_appearance_from_registry, read_sound_schemes,
+    read_windows_build_number, read_windows_startup_enabled, resolve_safe_glass_strategy,
+    stop_live_wallpaper_on_desktop, sync_desktop_windows_chrome, sync_windows_startup_registry,
+    write_personalize_and_accent, LocalMediaServer, PersonalizeWriteSpec,
 };
 
 const MAX_WALLPAPER_CACHE_ENTRIES: usize = 64;
@@ -52,6 +68,7 @@ struct InnerState {
 #[derive(Clone)]
 pub struct AppContainer {
     inner: Arc<Mutex<InnerState>>,
+    glass_shell: GlassShellCoordinator,
     explicit_quit: Arc<AtomicBool>,
 }
 
@@ -63,6 +80,7 @@ impl AppContainer {
 
     /// Initializes the application container at an explicit directory (also used by unit tests).
     pub fn with_data_dir(root_dir: PathBuf) -> Result<Self, WinThemeError> {
+        let glass_shell = GlassShellCoordinator::new(root_dir.clone());
         let store = CustomThemeStore::open(root_dir)?;
         let mut settings = store.load_settings()?;
         let live_startup = read_windows_startup_enabled();
@@ -75,7 +93,7 @@ impl AppContainer {
         let system_themes = scan_windows_themes(&live.current_theme_path);
         let media_server = LocalMediaServer::start()?;
 
-        Ok(Self {
+        let container = Self {
             inner: Arc::new(Mutex::new(InnerState {
                 store,
                 cached_system_themes: system_themes,
@@ -85,12 +103,16 @@ impl AppContainer {
                 last_auto_event_message: String::new(),
                 manual_override: None,
             })),
+            glass_shell,
             explicit_quit: Arc::new(AtomicBool::new(false)),
-        })
+        };
+        container.sync_glass_shell_runtime(false);
+        Ok(container)
     }
 
     pub fn shutdown_all(&self) {
         self.stop_active_live_layer();
+        self.glass_shell.emergency_restore_and_stop();
     }
 
     pub fn should_close_to_tray(&self) -> bool {
@@ -135,6 +157,22 @@ impl AppContainer {
             .load_settings()
             .map(|s| (s.auto_check_updates, s.update_feed_url))
             .unwrap_or(fallback)
+    }
+
+    pub fn current_window_glass_spec(&self) -> (UiSurfaceStyle, ThemeMode, bool, bool) {
+        let fallback = (UiSurfaceStyle::Solid, ThemeMode::Dark, true, false);
+        let Ok(guard) = self.inner.lock() else {
+            return fallback;
+        };
+        let live_wallpaper_active = !guard.active_live_wallpaper.is_empty();
+        let settings = guard.store.load_settings().unwrap_or_default();
+        let live_heavy = live_wallpaper_active || is_on_battery_power() || is_fullscreen_or_game_active();
+        (
+            settings.ui_surface_style,
+            settings.app_theme_mode,
+            settings.anti_freeze_guard,
+            live_heavy,
+        )
     }
 
     pub fn get_wallpaper_preview(&self, raw_path: &str) -> Result<Option<String>, WinThemeError> {
@@ -193,7 +231,21 @@ impl AppContainer {
         let last_snapshot = guard.store.load_last_snapshot()?;
         let schedule_config = guard.store.load_schedule()?;
         let app_settings = guard.store.load_settings()?;
+        let root_dir = guard.store.root_dir().to_path_buf();
+        let shell_settings = store_load_shell_settings(&root_dir)?;
+        let hook_exclusions = store_list_hook_exclusions(&root_dir)?;
         let solar_computation = compute_solar_schedule(&schedule_config, current_local_clock());
+        let live_heavy = !guard.active_live_wallpaper.is_empty()
+            || live.on_battery
+            || live.is_fullscreen_busy;
+        let glass_decision = resolve_safe_glass_strategy(
+            app_settings.ui_surface_style,
+            read_windows_build_number(),
+            is_dwm_composition_enabled(),
+            app_settings.anti_freeze_guard,
+            live_heavy,
+        );
+        let shell_runtime_status = self.glass_shell.runtime_status(&hook_exclusions);
 
         Ok(AppFullSnapshot {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -208,6 +260,10 @@ impl AppContainer {
             cursor_schemes: read_cursor_schemes(),
             sound_schemes: read_sound_schemes(),
             last_auto_event_message: guard.last_auto_event_message.clone(),
+            active_glass_safe_mode: glass_decision.lightweight_web_blur,
+            shell_settings,
+            hook_exclusions,
+            shell_runtime_status,
         })
     }
 
@@ -247,6 +303,8 @@ impl AppContainer {
             accent_color_hex: theme.accent_color_hex.clone(),
             enable_transparency: theme.enable_transparency,
             color_prevalence: theme.color_prevalence,
+            taskbar_centered: None,
+            glass_chrome_accent: theme.enable_transparency && theme.color_prevalence,
             current_theme_path: Some(theme.file_path.clone()),
         };
         self.apply_desktop_theme_spec(
@@ -278,6 +336,11 @@ impl AppContainer {
         let previous = self.capture_snapshot_internal("before_quick_mode_switch")?;
         let (spec, wallpaper_path, fit_style) = self.resolve_quick_mode_target(mode, &previous)?;
         self.apply_desktop_theme_spec(&spec, &wallpaper_path, fit_style, &previous)?;
+        sync_desktop_windows_chrome(
+            spec.app_mode,
+            &spec.accent_color_hex,
+            spec.taskbar_centered == Some(true),
+        );
         if is_manual {
             self.record_manual_phase_override();
         }
@@ -329,16 +392,21 @@ impl AppContainer {
         let effective_sys = phase_override.unwrap_or(record.system_mode);
         let effective_app = phase_override.unwrap_or(record.app_mode);
         let wallpaper = select_custom_wallpaper(&record, effective_sys);
+        let full_glass = matches!(record.windows_style_preset, WindowsGlassPreset::LiquidGlassFull);
 
         let spec = PersonalizeWriteSpec {
             system_mode: effective_sys,
             app_mode: effective_app,
             accent_color_hex: record.accent_color_hex.clone(),
-            enable_transparency: record.enable_transparency,
-            color_prevalence: record.color_prevalence,
+            enable_transparency: record.enable_transparency || full_glass,
+            color_prevalence: record.color_prevalence || full_glass,
+            taskbar_centered: if full_glass { Some(true) } else { None },
+            glass_chrome_accent: full_glass || record.color_prevalence,
             current_theme_path: None,
         };
         self.apply_desktop_theme_spec(&spec, wallpaper, record.wallpaper_style, &previous)?;
+        self.sync_theme_profile_to_app_settings(&record, effective_app);
+        sync_desktop_windows_chrome(effective_app, &record.accent_color_hex, full_glass);
         if phase_override.is_none() {
             self.record_manual_phase_override();
         }
@@ -528,7 +596,112 @@ impl AppContainer {
                 .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
             let _ = guard.store.save_settings(settings)?;
         }
+        self.sync_glass_shell_runtime(false);
         self.build_full_snapshot(false)
+    }
+
+    pub fn update_shell_settings(&self, settings: ShellSettings) -> Result<AppFullSnapshot, WinThemeError> {
+        let root_dir = self.store_root_dir()?;
+        let _ = store_save_shell_settings(&root_dir, settings)?;
+        self.sync_glass_shell_runtime(false);
+        self.build_full_snapshot(false)
+    }
+
+    pub fn upsert_hook_exclusion(
+        &self,
+        input: HookExclusionUpsertInput,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
+        let root_dir = self.store_root_dir()?;
+        let _saved = store_upsert_hook_exclusion(&root_dir, input)?;
+        self.sync_glass_shell_runtime(false);
+        self.build_full_snapshot(false)
+    }
+
+    pub fn toggle_hook_exclusion(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
+        let root_dir = self.store_root_dir()?;
+        let _ = store_toggle_hook_exclusion(&root_dir, id, enabled)?;
+        self.sync_glass_shell_runtime(false);
+        self.build_full_snapshot(false)
+    }
+
+    pub fn delete_hook_exclusion(&self, id: &str) -> Result<AppFullSnapshot, WinThemeError> {
+        let root_dir = self.store_root_dir()?;
+        let _ = store_delete_hook_exclusion(&root_dir, id)?;
+        self.sync_glass_shell_runtime(false);
+        self.build_full_snapshot(false)
+    }
+
+    pub fn heal_glass_shell_if_needed(&self) {
+        let Ok(root_dir) = self.store_root_dir() else {
+            return;
+        };
+        let Ok(shell) = store_load_shell_settings(&root_dir) else {
+            return;
+        };
+        if (shell.glass_shell_enabled || shell.window_chrome_hook_enabled)
+            && !self.glass_shell.is_worker_alive()
+        {
+            self.sync_glass_shell_runtime(false);
+        }
+    }
+
+    pub fn list_running_hook_candidates(&self) -> Result<Vec<RunningAppCandidate>, WinThemeError> {
+        let root_dir = self.store_root_dir()?;
+        let rules = store_list_hook_exclusions(&root_dir)?;
+        Ok(scan_running_candidates(&rules))
+    }
+
+    pub fn emergency_restore_shell(&self) -> Result<AppFullSnapshot, WinThemeError> {
+        let root_dir = self.store_root_dir()?;
+        let mut settings = store_load_shell_settings(&root_dir)?;
+        settings.glass_shell_enabled = false;
+        settings.window_chrome_hook_enabled = false;
+        let _ = store_save_shell_settings(&root_dir, settings)?;
+        self.glass_shell.emergency_restore_and_stop();
+        self.set_last_auto_event("Emergency restore executed: Windows Taskbar and Chrome restored");
+        self.build_full_snapshot(false)
+    }
+
+    fn store_root_dir(&self) -> Result<PathBuf, WinThemeError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
+        Ok(guard.store.root_dir().to_path_buf())
+    }
+
+    fn sync_glass_shell_runtime(&self, bump_generation: bool) {
+        let Ok(root_dir) = self.store_root_dir() else {
+            return;
+        };
+        let Ok(shell) = store_load_shell_settings(&root_dir) else {
+            return;
+        };
+        let exclusions = store_list_hook_exclusions(&root_dir).unwrap_or_default();
+        let app = {
+            let Ok(guard) = self.inner.lock() else {
+                return;
+            };
+            guard.store.load_settings().unwrap_or_default()
+        };
+        let live = read_live_now();
+        let effective_mode = if live.apps_use_light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.glass_shell.sync_state(
+            &shell,
+            &app,
+            &exclusions,
+            effective_mode,
+            &live.accent_color_hex,
+            bump_generation,
+        );
     }
 
     pub fn capture_snapshot_now(&self, reason: &str) -> Result<AppFullSnapshot, WinThemeError> {
@@ -562,6 +735,8 @@ impl AppContainer {
             accent_color_hex: snapshot.appearance.accent_color_hex.clone(),
             enable_transparency: snapshot.appearance.enable_transparency,
             color_prevalence: snapshot.appearance.color_prevalence,
+            taskbar_centered: Some(snapshot.appearance.taskbar_centered),
+            glass_chrome_accent: false,
             current_theme_path: if snapshot.appearance.current_theme_path.is_empty() {
                 None
             } else {
@@ -574,6 +749,7 @@ impl AppContainer {
             WallpaperFitStyle::Fill,
             &current,
         )?;
+        sync_desktop_windows_chrome(spec.app_mode, &spec.accent_color_hex, false);
         self.set_last_auto_event(&format!("Rolled back appearance to snapshot {}", snapshot.snapshot_id));
         self.record_manual_phase_override();
         self.build_full_snapshot(true)
@@ -694,6 +870,8 @@ impl AppContainer {
             accent_color_hex: previous.appearance.accent_color_hex.clone(),
             enable_transparency: previous.appearance.enable_transparency,
             color_prevalence: previous.appearance.color_prevalence,
+            taskbar_centered: None,
+            glass_chrome_accent: previous.appearance.color_prevalence,
             current_theme_path: None,
         };
         Ok((spec, fallback_wallpaper, WallpaperFitStyle::Fill))
@@ -794,6 +972,7 @@ impl AppContainer {
             let _ = apply_wallpaper_and_broadcast("", fit_style);
             self.activate_live_wallpaper(&expanded, fit_style)?;
             self.sync_app_theme_mode_setting(spec.app_mode);
+            self.sync_glass_shell_runtime(false);
             return Ok(());
         }
 
@@ -802,6 +981,7 @@ impl AppContainer {
         }
         apply_spec_with_rollback(spec, &expanded, fit_style, previous)?;
         self.sync_app_theme_mode_setting(spec.app_mode);
+        self.sync_glass_shell_runtime(false);
         Ok(())
     }
 
@@ -814,6 +994,32 @@ impl AppContainer {
         };
         if settings.app_theme_mode != mode {
             settings.app_theme_mode = mode;
+            let _ = guard.store.save_settings(settings);
+        }
+    }
+
+    fn sync_theme_profile_to_app_settings(&self, record: &CustomThemeRecord, mode: ThemeMode) {
+        let Ok(guard) = self.inner.lock() else {
+            return;
+        };
+        let Ok(mut settings) = guard.store.load_settings() else {
+            return;
+        };
+        let next_surface = record.glass_surface_style.unwrap_or(settings.ui_surface_style);
+        let next_frost = record
+            .glass_frost
+            .map(|v| v.min(100))
+            .unwrap_or(settings.liquid_glass_frost);
+        let next_palette: UiPaletteId = record.ui_palette.unwrap_or(settings.ui_palette);
+        let changed = settings.app_theme_mode != mode
+            || settings.ui_surface_style != next_surface
+            || settings.liquid_glass_frost != next_frost
+            || settings.ui_palette != next_palette;
+        if changed {
+            settings.app_theme_mode = mode;
+            settings.ui_surface_style = next_surface;
+            settings.liquid_glass_frost = next_frost;
+            settings.ui_palette = next_palette;
             let _ = guard.store.save_settings(settings);
         }
     }
@@ -891,12 +1097,15 @@ fn find_matching_custom_pair(
     if target_wallpaper.is_empty() {
         return None;
     }
+    let full_glass = matches!(matched.windows_style_preset, WindowsGlassPreset::LiquidGlassFull);
     let spec = PersonalizeWriteSpec {
         system_mode: mode,
         app_mode: mode,
         accent_color_hex: matched.accent_color_hex.clone(),
-        enable_transparency: matched.enable_transparency,
-        color_prevalence: matched.color_prevalence,
+        enable_transparency: matched.enable_transparency || full_glass,
+        color_prevalence: matched.color_prevalence || full_glass,
+        taskbar_centered: if full_glass { Some(true) } else { None },
+        glass_chrome_accent: full_glass || matched.color_prevalence,
         current_theme_path: None,
     };
     Some((spec, target_wallpaper, matched.wallpaper_style))
@@ -911,6 +1120,8 @@ fn to_builtin_target_tuple(
         accent_color_hex: theme.accent_color_hex.clone(),
         enable_transparency: theme.enable_transparency,
         color_prevalence: theme.color_prevalence,
+        taskbar_centered: None,
+        glass_chrome_accent: theme.enable_transparency && theme.color_prevalence,
         current_theme_path: Some(theme.file_path.clone()),
     };
     (spec, theme.wallpaper_path.clone(), theme.wallpaper_style)
@@ -1015,6 +1226,8 @@ fn apply_snapshot_raw(snapshot: &AppearanceSnapshot) -> Result<(), WinThemeError
         accent_color_hex: snapshot.appearance.accent_color_hex.clone(),
         enable_transparency: snapshot.appearance.enable_transparency,
         color_prevalence: snapshot.appearance.color_prevalence,
+        taskbar_centered: Some(snapshot.appearance.taskbar_centered),
+        glass_chrome_accent: false,
         current_theme_path: None,
     };
     write_personalize_and_accent(&spec)?;

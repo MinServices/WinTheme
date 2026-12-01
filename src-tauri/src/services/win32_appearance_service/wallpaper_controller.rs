@@ -9,6 +9,7 @@ use crate::services::system_theme_service::validate_safe_file_path;
 pub enum DialogFilterKind {
     Images,
     ThemeFiles,
+    Executables,
 }
 
 /// Reads the currently active Windows desktop wallpaper path via `SystemParametersInfoW`.
@@ -192,11 +193,15 @@ fn set_wallpaper_win32(path: &Path) -> Result<(), WinThemeError> {
 }
 
 #[cfg(windows)]
+static BROADCAST_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
 fn notify_tray_window_class(class_name: &str, lparam: windows::Win32::Foundation::LPARAM) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::WPARAM;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SendMessageTimeoutW, SMTO_NORMAL, SMTO_NOTIMEOUTIFNOTHUNG, WM_SETTINGCHANGE,
+        FindWindowW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
     };
 
     let class_w: Vec<u16> = class_name.encode_utf16().collect();
@@ -212,8 +217,8 @@ fn notify_tray_window_class(class_name: &str, lparam: windows::Win32::Foundation
             WM_SETTINGCHANGE,
             WPARAM(0),
             lparam,
-            SMTO_NORMAL | SMTO_NOTIMEOUTIFNOTHUNG,
-            2_000,
+            SMTO_ABORTIFHUNG,
+            300,
             None,
         );
     }
@@ -221,16 +226,15 @@ fn notify_tray_window_class(class_name: &str, lparam: windows::Win32::Foundation
 
 #[cfg(windows)]
 fn broadcast_theme_change_win32() {
+    use std::sync::atomic::Ordering;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         SendMessageTimeoutW, SendNotifyMessageW, HWND_BROADCAST, SMTO_ABORTIFHUNG,
-        SMTO_NOTIMEOUTIFNOTHUNG, WM_SETTINGCHANGE,
+        WM_SETTINGCHANGE,
     };
 
     let immersive: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
-    let policy: Vec<u16> = "WindowsThemeElement\0".encode_utf16().collect();
     let immersive_lparam = LPARAM(immersive.as_ptr() as isize);
-    let policy_lparam = LPARAM(policy.as_ptr() as isize);
 
     for class_name in ["Shell_TrayWnd\0", "Shell_SecondaryTrayWnd\0"] {
         notify_tray_window_class(class_name, immersive_lparam);
@@ -238,25 +242,43 @@ fn broadcast_theme_change_win32() {
 
     unsafe {
         let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), immersive_lparam);
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            immersive_lparam,
-            SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG,
-            1_000,
-            None,
-        );
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            policy_lparam,
-            SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG,
-            1_000,
-            None,
-        );
     }
+
+    if BROADCAST_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    // Run bounded broadcast off the caller thread so hung third-party apps cannot freeze WinTheme.
+    std::thread::spawn(move || {
+        let immersive_bg: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+        let policy_bg: Vec<u16> = "WindowsThemeElement\0".encode_utf16().collect();
+        let l_imm = LPARAM(immersive_bg.as_ptr() as isize);
+        let l_pol = LPARAM(policy_bg.as_ptr() as isize);
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                l_imm,
+                SMTO_ABORTIFHUNG,
+                250,
+                None,
+            );
+            let _ = SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                l_pol,
+                SMTO_ABORTIFHUNG,
+                250,
+                None,
+            );
+        }
+        BROADCAST_IN_FLIGHT.store(false, Ordering::SeqCst);
+    });
 }
 
 #[cfg(windows)]
@@ -299,6 +321,7 @@ fn pick_file_win32(kind: DialogFilterKind) -> Option<String> {
     let filter_str = match kind {
         DialogFilterKind::Images => "Wallpaper Media (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.mp4;*.webm;*.mov;*.mkv)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.mp4;*.webm;*.mov;*.mkv\0Images & GIF (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0Videos (*.mp4;*.webm;*.mov;*.mkv)\0*.mp4;*.webm;*.mov;*.mkv\0All Files\0*.*\0\0",
         DialogFilterKind::ThemeFiles => "Windows Theme Files\0*.theme\0All Files\0*.*\0\0",
+        DialogFilterKind::Executables => "Windows Executables (*.exe)\0*.exe\0All Files\0*.*\0\0",
     };
     let filter_w: Vec<u16> = filter_str.encode_utf16().collect();
     let mut file_buf = [0u16; 1024];

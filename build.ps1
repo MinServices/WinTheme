@@ -11,21 +11,27 @@ $installerOutDir = Join-Path $rootPath "Installer\bin"
 Push-Location $rootPath
 try {
     if (-not $SkipFrontendCheck) {
-        Write-Host "`n[1/3] Typechecking Next.js frontend (npx tsc --noEmit)..." -ForegroundColor Cyan
+        Write-Host "`n[1/4] Typechecking Next.js frontend (npx tsc --noEmit)..." -ForegroundColor Cyan
         & npx tsc --noEmit
         if ($LASTEXITCODE -ne 0) {
             throw "Frontend TypeScript check failed!"
         }
     }
 
-    Write-Host "`n[2/3] Preparing Installer\bin output folder..." -ForegroundColor Cyan
+    Write-Host "`n[2/4] Building & staging native glass shell + hook binaries..." -ForegroundColor Cyan
+    & pwsh -NoProfile -File (Join-Path $rootPath "build-native.ps1")
+    if ($LASTEXITCODE -ne 0) {
+        throw "Native hook & shell build failed!"
+    }
+
+    Write-Host "`n[3/4] Preparing Installer\bin output folder..." -ForegroundColor Cyan
     if (Test-Path $installerOutDir) {
         Remove-Item -Path (Join-Path $installerOutDir "*") -Recurse -Force
     } else {
         New-Item -ItemType Directory -Path $installerOutDir -Force | Out-Null
     }
 
-    Write-Host "`n[3/3] Building WinTheme (.msi + .exe) via npm run tauri build..." -ForegroundColor Cyan
+    Write-Host "`n[4/4] Building WinTheme (.msi + .exe) via npm run tauri build..." -ForegroundColor Cyan
     & npm run tauri build
     if ($LASTEXITCODE -ne 0) {
         throw "Tauri bundle build failed!"

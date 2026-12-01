@@ -300,6 +300,106 @@ INSERT OR REPLACE INTO custom_themes (
     '{{NOW}}'
 );
 
+INSERT OR IGNORE INTO custom_themes (
+    id, name, description, system_mode, app_mode, accent_color_hex,
+    enable_transparency, color_prevalence, day_wallpaper_path, night_wallpaper_path,
+    wallpaper_style, cursor_scheme, sound_scheme, tags_json, exported_theme_path,
+    glass_surface_style, glass_frost, ui_palette, windows_style_preset,
+    created_at, updated_at
+) VALUES
+(
+    'custom-glass-crystal-ocean',
+    'Crystal Glass — Alpine Sky',
+    'Full Liquid Glass across Windows, Apps & WinTheme UI (clear alpine day + twilight)',
+    'light',
+    'light',
+    '#38BDF8',
+    1,
+    1,
+    '{{SAMPLE_DIR}}\alpine-morning-lake-4k.jpg',
+    '{{SAMPLE_DIR}}\swiss-stellisee-twilight-4k.jpg',
+    'fill',
+    'Windows Default',
+    'Windows Default',
+    '["liquid-glass","crystal","glass-full","day-night"]',
+    '',
+    'liquid_glass',
+    36,
+    'ocean',
+    'liquid_glass_full',
+    '{{NOW}}',
+    '{{NOW}}'
+),
+(
+    'custom-glass-frost-horizon',
+    'Frosted Glass — Horizon Glow',
+    'Balanced translucent glass panels, glowing window frames & centered taskbar dock',
+    'dark',
+    'dark',
+    '#0EA5E9',
+    1,
+    1,
+    '{{SAMPLE_DIR}}\dolomites-golden-sunset-4k.jpg',
+    '{{SAMPLE_DIR}}\tokyo-minato-night-4k.jpg',
+    'fill',
+    'Windows Default',
+    'Windows Default',
+    '["liquid-glass","frosted","glass-full","day-night"]',
+    '',
+    'liquid_glass',
+    52,
+    'ocean',
+    'liquid_glass_full',
+    '{{NOW}}',
+    '{{NOW}}'
+),
+(
+    'custom-glass-mica-emerald',
+    'Mica Mist — Jade Harbor',
+    'Luminous emerald Mica & frosted translucency synchronized across Windows and Apps',
+    'light',
+    'light',
+    '#14B8A6',
+    1,
+    1,
+    '{{SAMPLE_DIR}}\singapore-marina-day-4k.jpg',
+    '{{SAMPLE_DIR}}\singapore-marina-night-4k.jpg',
+    'fill',
+    'Windows Default',
+    'Windows Default',
+    '["liquid-glass","mica","glass-full","day-night"]',
+    '',
+    'mica',
+    60,
+    'emerald',
+    'liquid_glass_full',
+    '{{NOW}}',
+    '{{NOW}}'
+),
+(
+    'custom-glass-obsidian-studio',
+    'Obsidian Glass — Midnight Studio',
+    'High-contrast dark violet glass windows & deep obsidian blurred desktop chrome',
+    'dark',
+    'dark',
+    '#8B5CF6',
+    1,
+    1,
+    '{{SAMPLE_DIR}}\shanghai-bund-night-4k.jpg',
+    '{{SAMPLE_DIR}}\lofoten-reine-aurora-4k.jpg',
+    'fill',
+    'Windows Default',
+    'Windows Default',
+    '["liquid-glass","obsidian","glass-full","dark"]',
+    '',
+    'liquid_glass',
+    68,
+    'violet',
+    'liquid_glass_full',
+    '{{NOW}}',
+    '{{NOW}}'
+);
+
 INSERT OR IGNORE INTO auto_switch_schedules (
     id, enabled, mode, latitude, longitude, location_label,
     sunrise_offset_min, sunset_offset_min, light_time_hhmm, dark_time_hhmm,
@@ -316,6 +416,58 @@ INSERT OR IGNORE INTO app_settings (
     id, schema_version, start_with_windows, start_minimized_to_tray, close_to_tray,
     language, ui_palette, app_theme_mode, updated_at
 ) VALUES (
-    1, 5, 0, 1, 1,
+    1, 10, 0, 1, 1,
     'VI', 'default', 'dark', '{{NOW}}'
+);
+
+INSERT OR IGNORE INTO shell_settings (
+    id, glass_shell_enabled, window_chrome_hook_enabled, top_menubar_enabled,
+    dock_position, dock_icon_size, dock_magnification, dock_auto_hide, dock_smart_hide,
+    glass_refraction_strength, chrome_rounded_corners, dialog_theming_enabled,
+    game_mode_auto_pause, updated_at
+) VALUES (
+    1, 0, 0, 1,
+    'bottom', 48, 0, 0, 1,
+    60, 1, 1,
+    1, '{{NOW}}'
+);
+
+INSERT OR IGNORE INTO hook_exclusions (
+    id, match_kind, pattern, display_name, reason, enabled, is_preset, preset_group, created_at, updated_at
+) VALUES
+(
+    'preset-browser-chrome', 'process_name', 'chrome.exe', 'Google Chrome',
+    'Keep Chrome native tab bar and GPU surface untouched', 0, 1, 'browsers', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-browser-edge', 'process_name', 'msedge.exe', 'Microsoft Edge',
+    'Keep Edge native tab strip and titlebar controls untouched', 0, 1, 'browsers', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-browser-discord', 'process_name', 'discord.exe', 'Discord',
+    'Avoid Electron custom frame hook conflicts', 0, 1, 'browsers', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-browser-vscode', 'process_name', 'code.exe', 'Visual Studio Code',
+    'Keep Electron custom menu and titlebar untouched', 0, 1, 'browsers', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-creative-obs', 'process_name', 'obs64.exe', 'OBS Studio',
+    'Protect real-time screen capture pipeline from window hooks', 0, 1, 'creative', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-creative-photoshop', 'process_name', 'photoshop.exe', 'Adobe Photoshop',
+    'Avoid interfering with custom DirectX/OpenGL canvas workspace', 0, 1, 'creative', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-security-bitdefender', 'process_name', 'bdagent.exe', 'Bitdefender Agent',
+    'Keep endpoint security UI untouched', 0, 1, 'security', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-game-arenabreakout', 'process_name', 'uagame.exe', 'Arena Breakout: Infinite (UE)',
+    'Protect Unreal Engine pipeline & AntiCheatExpert (ACE) by default', 1, 1, 'games', '{{NOW}}', '{{NOW}}'
+),
+(
+    'preset-game-ue-class', 'window_class', 'unrealwindow', 'Unreal Engine Games (Class)',
+    'Exclude all Unreal Engine viewport windows by default', 1, 1, 'games', '{{NOW}}', '{{NOW}}'
 );

@@ -11,6 +11,10 @@ public/samples/
 
 # Rust / Tauri build outputs & bundles
 src-tauri/target/
+src-tauri/crates/**/target/
+src-tauri/crates/*/target/
+src-tauri/crates/wintheme-ipc/Cargo.lock
+src-tauri/resources/native/
 src-tauri/.cargo/config.toml
 src-tauri/WixTools/
 src-tauri/gen/apple/

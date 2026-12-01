@@ -21,6 +21,8 @@ import {
 } from "@min98/ui";
 import { toast } from "sonner";
 import { AppUpdaterSectionCard } from "@/components/settings/AppUpdaterSectionCard";
+import { AppearanceGlassSettingsCard } from "@/components/settings/AppearanceGlassSettingsCard";
+import { DeepGlassShellCard } from "@/components/settings/DeepGlassShellCard";
 import { UI_PALETTES, useWinTheme } from "@/lib/WinThemeProvider";
 import {
   DEFAULT_GITHUB_RELEASE_URL,
@@ -43,6 +45,9 @@ export const TrayStartupSettingsView: React.FC = () => {
   const applyLocaleStore = useWinThemeStore((s) => s.setLocaleLocal);
   const applyPaletteStore = useWinThemeStore((s) => s.setUiPaletteLocal);
   const applyAppThemeModeStore = useWinThemeStore((s) => s.setAppThemeModeLocal);
+  const applySurfaceStyleStore = useWinThemeStore((s) => s.setUiSurfaceStyleLocal);
+  const applyGlassFrostStore = useWinThemeStore((s) => s.setLiquidGlassFrostLocal);
+  const applyAntiFreezeStore = useWinThemeStore((s) => s.setAntiFreezeGuardLocal);
 
   const [rollbackConfirmOpen, setRollbackConfirmOpen] = useState(false);
 
@@ -58,6 +63,9 @@ export const TrayStartupSettingsView: React.FC = () => {
       language: "VI",
       uiPalette: "default",
       appThemeMode: "dark",
+      uiSurfaceStyle: "solid",
+      liquidGlassFrost: 52,
+      antiFreezeGuard: true,
       autoCheckUpdates: true,
     },
   });
@@ -71,6 +79,9 @@ export const TrayStartupSettingsView: React.FC = () => {
       language: settings.language,
       uiPalette: settings.uiPalette,
       appThemeMode: settings.appThemeMode ?? "dark",
+      uiSurfaceStyle: settings.uiSurfaceStyle ?? "solid",
+      liquidGlassFrost: settings.liquidGlassFrost ?? 52,
+      antiFreezeGuard: settings.antiFreezeGuard ?? true,
       autoCheckUpdates: settings.autoCheckUpdates ?? true,
     });
   }, [settings, form]);
@@ -86,6 +97,9 @@ export const TrayStartupSettingsView: React.FC = () => {
       language: values.language,
       uiPalette: values.uiPalette,
       appThemeMode: values.appThemeMode,
+      uiSurfaceStyle: values.uiSurfaceStyle,
+      liquidGlassFrost: values.liquidGlassFrost,
+      antiFreezeGuard: values.antiFreezeGuard,
       autoCheckUpdates: values.autoCheckUpdates,
       updateFeedUrl: DEFAULT_GITHUB_RELEASE_URL,
     };
@@ -93,6 +107,9 @@ export const TrayStartupSettingsView: React.FC = () => {
       applyLocaleStore(values.language);
       applyPaletteStore(values.uiPalette);
       applyAppThemeModeStore(values.appThemeMode);
+      applySurfaceStyleStore(values.uiSurfaceStyle);
+      applyGlassFrostStore(values.liquidGlassFrost);
+      applyAntiFreezeStore(values.antiFreezeGuard);
       await updateSettings(next);
       toast.success(ctx.t("message.settingsSaved"));
     } catch (err) {
@@ -142,6 +159,12 @@ export const TrayStartupSettingsView: React.FC = () => {
           onSubmit={(e) => void form.handleSubmit(handleSaveSettings)(e)}
           className="space-y-4"
         >
+          <AppearanceGlassSettingsCard
+            form={form}
+            wallpaperPath={snapshot.currentAppearance.currentWallpaper}
+            accentColorHex={snapshot.currentAppearance.accentColorHex}
+          />
+
           <Card className="border-border/80 bg-card/90">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
@@ -264,6 +287,8 @@ export const TrayStartupSettingsView: React.FC = () => {
           />
         </form>
       </Form>
+
+      <DeepGlassShellCard />
 
       <Card className="border-border/80 bg-card/90">
         <CardHeader>

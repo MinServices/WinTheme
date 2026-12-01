@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, OptionalExtension, Row};
 
 use crate::domain::schedule_models::{AutoSwitchConfig, AutoSwitchMode};
-use crate::domain::settings_models::{AppSettings, SupportedLanguage, UiPaletteId};
+use crate::domain::settings_models::{
+    AppSettings, SupportedLanguage, UiPaletteId, UiSurfaceStyle,
+};
 use crate::domain::theme_models::{
     AppearanceSnapshot, BuiltinThemeCategory, CustomThemeRecord, CustomThemeUpsertInput,
-    LiveSystemAppearance, ThemeMode, WallpaperFitStyle,
+    LiveSystemAppearance, ThemeMode, WallpaperFitStyle, WindowsGlassPreset,
 };
 use crate::domain::{epoch_ms_now, iso8601_now, WinThemeError};
 use crate::services::system_theme_service::{
@@ -20,7 +22,9 @@ use super::theme_pack_exporter::export_custom_theme_to_dir;
 const CUSTOM_THEME_SELECT_SQL: &str =
     "SELECT id, name, description, system_mode, app_mode, accent_color_hex, enable_transparency,
             color_prevalence, day_wallpaper_path, night_wallpaper_path, wallpaper_style,
-            cursor_scheme, sound_scheme, tags_json, exported_theme_path, created_at, updated_at
+            cursor_scheme, sound_scheme, tags_json, exported_theme_path,
+            glass_surface_style, glass_frost, ui_palette, windows_style_preset,
+            created_at, updated_at
      FROM custom_themes";
 
 /// SQLite-backed repository managing custom themes, auto-switch schedule, app settings, and snapshots.
@@ -91,6 +95,10 @@ impl CustomThemeStore {
         let now = iso8601_now();
         let accent = normalize_hex(&input.accent_color_hex);
         let tags_json = serde_json::to_string(&input.tags)?;
+        let glass_surface_sql = input.glass_surface_style.map(surface_style_to_sql);
+        let glass_frost_sql = input.glass_frost.map(|v| i64::from(v.min(100)));
+        let ui_palette_sql = input.ui_palette.map(palette_to_sql);
+        let preset_sql = windows_preset_to_sql(input.windows_style_preset);
 
         let conn = open_sqlite_connection(&self.root_dir)?;
         conn.execute(
@@ -98,8 +106,9 @@ impl CustomThemeStore {
                 id, name, description, system_mode, app_mode, accent_color_hex,
                 enable_transparency, color_prevalence, day_wallpaper_path, night_wallpaper_path,
                 wallpaper_style, cursor_scheme, sound_scheme, tags_json, exported_theme_path,
+                glass_surface_style, glass_frost, ui_palette, windows_style_preset,
                 created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', ?15, ?16)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', ?15, ?16, ?17, ?18, ?19, ?20)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
@@ -114,6 +123,10 @@ impl CustomThemeStore {
                 cursor_scheme = excluded.cursor_scheme,
                 sound_scheme = excluded.sound_scheme,
                 tags_json = excluded.tags_json,
+                glass_surface_style = excluded.glass_surface_style,
+                glass_frost = excluded.glass_frost,
+                ui_palette = excluded.ui_palette,
+                windows_style_preset = excluded.windows_style_preset,
                 updated_at = excluded.updated_at",
             params![
                 target_id,
@@ -130,6 +143,10 @@ impl CustomThemeStore {
                 input.cursor_scheme,
                 input.sound_scheme,
                 tags_json,
+                glass_surface_sql,
+                glass_frost_sql,
+                ui_palette_sql,
+                preset_sql,
                 now,
                 now,
             ],
@@ -206,6 +223,10 @@ impl CustomThemeStore {
             cursor_scheme: parsed.cursor_scheme,
             sound_scheme: parsed.sound_scheme,
             tags: vec!["imported".to_string()],
+            glass_surface_style: None,
+            glass_frost: None,
+            ui_palette: None,
+            windows_style_preset: WindowsGlassPreset::Standard,
         })
     }
 
@@ -284,7 +305,7 @@ impl CustomThemeStore {
             .query_row(
                 "SELECT schema_version, start_with_windows, start_minimized_to_tray, close_to_tray,
                         language, ui_palette, app_theme_mode, auto_check_updates, update_feed_url,
-                        updated_at
+                        ui_surface_style, liquid_glass_frost, anti_freeze_guard, updated_at
                  FROM app_settings
                  WHERE id = 1",
                 [],
@@ -298,13 +319,15 @@ impl CustomThemeStore {
         settings.schema_version = SCHEMA_VERSION;
         settings.update_feed_url =
             crate::domain::settings_models::DEFAULT_GITHUB_RELEASE_URL.to_string();
+        settings.liquid_glass_frost = settings.liquid_glass_frost.min(100);
         settings.updated_at = iso8601_now();
         let conn = open_sqlite_connection(&self.root_dir)?;
         conn.execute(
             "INSERT INTO app_settings (
                 id, schema_version, start_with_windows, start_minimized_to_tray, close_to_tray,
-                language, ui_palette, app_theme_mode, auto_check_updates, update_feed_url, updated_at
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                language, ui_palette, app_theme_mode, auto_check_updates, update_feed_url,
+                ui_surface_style, liquid_glass_frost, anti_freeze_guard, updated_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET
                 schema_version = excluded.schema_version,
                 start_with_windows = excluded.start_with_windows,
@@ -315,6 +338,9 @@ impl CustomThemeStore {
                 app_theme_mode = excluded.app_theme_mode,
                 auto_check_updates = excluded.auto_check_updates,
                 update_feed_url = excluded.update_feed_url,
+                ui_surface_style = excluded.ui_surface_style,
+                liquid_glass_frost = excluded.liquid_glass_frost,
+                anti_freeze_guard = excluded.anti_freeze_guard,
                 updated_at = excluded.updated_at",
             params![
                 settings.schema_version,
@@ -326,6 +352,9 @@ impl CustomThemeStore {
                 mode_to_sql(settings.app_theme_mode),
                 i64::from(settings.auto_check_updates),
                 settings.update_feed_url,
+                surface_style_to_sql(settings.ui_surface_style),
+                i64::from(settings.liquid_glass_frost),
+                i64::from(settings.anti_freeze_guard),
                 settings.updated_at,
             ],
         )?;
@@ -391,6 +420,10 @@ fn map_custom_theme_row(row: &Row<'_>) -> rusqlite::Result<CustomThemeRecord> {
     let app_raw: String = row.get(4)?;
     let fit_raw: String = row.get(10)?;
     let tags_raw: String = row.get(13)?;
+    let glass_surface_raw: Option<String> = row.get(15)?;
+    let glass_frost_raw: Option<i64> = row.get(16)?;
+    let ui_palette_raw: Option<String> = row.get(17)?;
+    let preset_raw: String = row.get(18)?;
 
     Ok(CustomThemeRecord {
         id: row.get(0)?,
@@ -408,8 +441,12 @@ fn map_custom_theme_row(row: &Row<'_>) -> rusqlite::Result<CustomThemeRecord> {
         sound_scheme: row.get(12)?,
         tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
         exported_theme_path: row.get(14)?,
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        glass_surface_style: glass_surface_raw.as_deref().map(surface_style_from_sql),
+        glass_frost: glass_frost_raw.map(|v| v.clamp(0, 100) as u8),
+        ui_palette: ui_palette_raw.as_deref().map(palette_from_sql),
+        windows_style_preset: windows_preset_from_sql(&preset_raw),
+        created_at: row.get(19)?,
+        updated_at: row.get(20)?,
     })
 }
 
@@ -439,6 +476,9 @@ fn map_settings_row(row: &Row<'_>) -> rusqlite::Result<AppSettings> {
     let palette_raw: String = row.get(5)?;
     let app_mode_raw: String = row.get(6)?;
     let feed_raw: String = row.get(8)?;
+    let surface_raw: String = row.get(9)?;
+    let frost_raw: i64 = row.get(10)?;
+    let anti_freeze_raw: i64 = row.get(11)?;
     let feed_url = if feed_raw.trim().is_empty() {
         crate::domain::settings_models::DEFAULT_GITHUB_RELEASE_URL.to_string()
     } else {
@@ -454,7 +494,10 @@ fn map_settings_row(row: &Row<'_>) -> rusqlite::Result<AppSettings> {
         app_theme_mode: mode_from_sql(&app_mode_raw),
         auto_check_updates: row.get::<_, i64>(7)? != 0,
         update_feed_url: feed_url,
-        updated_at: row.get(9)?,
+        ui_surface_style: surface_style_from_sql(&surface_raw),
+        liquid_glass_frost: frost_raw.clamp(0, 100) as u8,
+        anti_freeze_guard: anti_freeze_raw != 0,
+        updated_at: row.get(12)?,
     })
 }
 
@@ -543,6 +586,37 @@ fn palette_from_sql(raw: &str) -> UiPaletteId {
         "amber" => UiPaletteId::Amber,
         "violet" => UiPaletteId::Violet,
         _ => UiPaletteId::Default,
+    }
+}
+
+fn surface_style_to_sql(surface: UiSurfaceStyle) -> &'static str {
+    match surface {
+        UiSurfaceStyle::Solid => "solid",
+        UiSurfaceStyle::LiquidGlass => "liquid_glass",
+        UiSurfaceStyle::Mica => "mica",
+    }
+}
+
+fn surface_style_from_sql(raw: &str) -> UiSurfaceStyle {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "liquid_glass" => UiSurfaceStyle::LiquidGlass,
+        "mica" => UiSurfaceStyle::Mica,
+        _ => UiSurfaceStyle::Solid,
+    }
+}
+
+fn windows_preset_to_sql(preset: WindowsGlassPreset) -> &'static str {
+    match preset {
+        WindowsGlassPreset::Standard => "standard",
+        WindowsGlassPreset::LiquidGlassFull => "liquid_glass_full",
+    }
+}
+
+fn windows_preset_from_sql(raw: &str) -> WindowsGlassPreset {
+    if raw.trim().eq_ignore_ascii_case("liquid_glass_full") {
+        WindowsGlassPreset::LiquidGlassFull
+    } else {
+        WindowsGlassPreset::Standard
     }
 }
 

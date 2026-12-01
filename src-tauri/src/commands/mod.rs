@@ -5,6 +5,7 @@ use crate::services::app_container::AppContainer;
 
 pub mod schedule_commands;
 pub mod settings_commands;
+pub mod shell_commands;
 pub mod theme_commands;
 pub mod window_commands;
 

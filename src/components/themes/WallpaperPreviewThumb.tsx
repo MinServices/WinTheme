@@ -204,7 +204,7 @@ export const WallpaperPreviewThumb: React.FC<WallpaperPreviewThumbProps> = ({
                 accentColorHex={accentColorHex}
                 fitStyle={fitStyle}
               />
-              <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+              <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-full border border-white/25 bg-slate-950/60 px-2 py-0.5 text-[10px] font-semibold text-amber-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] backdrop-blur-md">
                 <Icon icon="lucide:sun" className="size-2.5" />
                 <span>{t("customThemes.dayBadge")}</span>
               </span>
@@ -227,7 +227,7 @@ export const WallpaperPreviewThumb: React.FC<WallpaperPreviewThumbProps> = ({
                 accentColorHex={accentColorHex}
                 fitStyle={fitStyle}
               />
-              <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+              <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-full border border-white/25 bg-slate-950/60 px-2 py-0.5 text-[10px] font-semibold text-indigo-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] backdrop-blur-md">
                 <Icon icon="lucide:moon" className="size-2.5" />
                 <span>{t("customThemes.nightBadge")}</span>
               </span>
@@ -256,7 +256,7 @@ export const WallpaperPreviewThumb: React.FC<WallpaperPreviewThumbProps> = ({
 
         {canPreview && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-slate-950/75 px-3 py-1 text-[11px] font-semibold text-white shadow-md">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/30 bg-slate-950/65 px-3 py-1 text-[11px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] backdrop-blur-md">
               <Icon icon="lucide:zoom-in" className="size-3.5" />
               <span>{t("previewModal.title")}</span>
             </span>
