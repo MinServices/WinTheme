@@ -1,4 +1,5 @@
 use core::ffi::c_void;
+use std::sync::Arc;
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
@@ -25,7 +26,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, HICON, ULW_ALPHA};
 
 use crate::dock::dock_renderer::blit_bgra_rect_bilinear;
-use crate::taskbar_host::dock_icon_loader::{resolve_cached_hicon_bitmap, DockIconBitmap};
+use crate::taskbar_host::dock_icon_loader::{
+    resolve_cached_hicon_bitmap, resolve_foreground_window_icon, DockIconBitmap,
+};
 use crate::taskbar_host::tray_proxy::TrayEntry;
 
 use super::system_sensors::TopBarSensors;
@@ -510,11 +513,14 @@ impl MenuBarD2dResources {
 
         // Compute tray slots tightly anchored right next to the status cluster.
         let mut tray_cursor = (res.status_cluster_left - 14).max(res.left_cluster_right + 8);
-        let mut tray_draws: Vec<(i32, TrayEntry)> = Vec::new();
+        let mut tray_draws: Vec<(i32, Arc<DockIconBitmap>)> = Vec::new();
         for entry in params.tray_items.iter().rev() {
             if tray_cursor - 22 < res.left_cluster_right + 10 {
                 break;
             }
+            let Some(bmp) = resolve_tray_entry_bitmap(entry) else {
+                continue;
+            };
             let slot_left = tray_cursor - 22;
             let slot_right = slot_left + 20;
             if params
@@ -526,7 +532,7 @@ impl MenuBarD2dResources {
                     unsafe { self.dc_rt.FillRoundedRectangle(&rr, bh) };
                 }
             }
-            tray_draws.push((slot_left, entry.clone()));
+            tray_draws.push((slot_left, bmp));
             res.hit_boxes.push(TopBarHitBox {
                 left: slot_left,
                 right: slot_right,
@@ -665,20 +671,16 @@ impl MenuBarD2dResources {
                     app_bmp,
                 );
             }
-            for (slot_left, entry) in tray_draws {
-                let hicon = HICON(entry.hicon as *mut c_void);
-                let cache_key = format!("tray:{}:{}:{}", entry.target_hwnd, entry.uid, entry.icon_seq);
-                if let Some(bmp) = resolve_cached_hicon_bitmap(&cache_key, hicon) {
-                    blit_bgra_rect_bilinear(
-                        slice,
-                        dst_w,
-                        dst_h,
-                        slot_left + 2,
-                        (params.height - 16) / 2,
-                        16,
-                        &bmp,
-                    );
-                }
+            for (slot_left, bmp) in tray_draws {
+                blit_bgra_rect_bilinear(
+                    slice,
+                    dst_w,
+                    dst_h,
+                    slot_left + 2,
+                    (params.height - 16) / 2,
+                    16,
+                    &bmp,
+                );
             }
             res.painted_pixels = slice.chunks_exact(4).filter(|px| px[3] > 0).count();
         }
@@ -1068,6 +1070,20 @@ fn readable_accent_for_bar(colorref: u32, light_ink: bool) -> D2D1_COLOR_F {
         c.b *= 0.62;
     }
     c
+}
+
+fn resolve_tray_entry_bitmap(entry: &TrayEntry) -> Option<Arc<DockIconBitmap>> {
+    if entry.hicon != 0 {
+        let hicon = HICON(entry.hicon as *mut c_void);
+        let cache_key = format!("tray:{}:{}:{}", entry.target_hwnd, entry.uid, entry.icon_seq);
+        if let Some(bmp) = resolve_cached_hicon_bitmap(&cache_key, hicon) {
+            return Some(bmp);
+        }
+    }
+    if entry.target_hwnd != 0 {
+        return resolve_foreground_window_icon(HWND(entry.target_hwnd as *mut c_void));
+    }
+    None
 }
 
 fn truncate_app_name(name: &str) -> String {

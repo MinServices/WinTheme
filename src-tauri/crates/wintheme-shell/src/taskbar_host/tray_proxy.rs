@@ -9,17 +9,24 @@ use windows::Win32::UI::Shell::{
     NIM_SETVERSION, NIN_SELECT, NIS_HIDDEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CopyIcon, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyWindow, FindWindowExW, GetWindowLongPtrW, GetWindowThreadProcessId, PostMessageW,
-    RegisterClassW, SendMessageTimeoutW, SetWindowLongPtrW, SetWindowPos, CREATESTRUCTW,
-    GWLP_USERDATA, HICON, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_CREATE, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CopyIcon, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyWindow, FindWindowExW, FindWindowW, GetWindowLongPtrW,
+    GetWindowThreadProcessId, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    SendMessageTimeoutW, SendNotifyMessageW, SetWindowLongPtrW, SetWindowPos, CREATESTRUCTW,
+    GWLP_USERDATA, HICON, HWND_BROADCAST, HWND_TOPMOST, MSGFLT_ALLOW, SMTO_ABORTIFHUNG,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_ACTIVATEAPP, WM_COMMAND, WM_CONTEXTMENU,
+    WM_COPYDATA, WM_CREATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCDESTROY, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use wintheme_ipc::emergency_restore::broadcast_taskbar_created_nonblocking;
+
+use super::explorer_tray_reader::collect_explorer_tray_entries;
 
 const SHELL_TRAY_SIGNATURE: u32 = 0x3475_3423;
+const SHELL_TRAY_HEADER_BYTES: usize = 8;
+// Minimum `NotifyIconData32` prefix required (`cb_size`, `hwnd`, `u_id`, `u_flags`, `u_callback_message`, `h_icon`).
+const MIN_NOTIFY_ICON_BYTES: usize = 24;
+const KEEP_TOPMOST_INTERVAL_MS: u64 = 250;
+const EXPLORER_BACKFILL_INTERVAL_MS: u64 = 5_000;
 
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
@@ -41,6 +48,7 @@ pub struct NotifyIconData32 {
     pub h_balloon_icon: u32,
 }
 
+#[cfg(test)]
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
 pub struct ShellTrayDataPacket {
@@ -90,7 +98,7 @@ impl TrayIconRegistry {
                     Self::update_entry(&mut self.entries[i], nid);
                     self.revision = self.revision.saturating_add(1);
                     true
-                } else if (nid.u_flags & NIF_ICON.0) != 0 && nid.h_icon != 0 {
+                } else if nid.hwnd != 0 || ((nid.u_flags & NIF_ICON.0) != 0 && nid.h_icon != 0) {
                     self.insert_entry(nid);
                     self.revision = self.revision.saturating_add(1);
                     true
@@ -166,8 +174,14 @@ impl TrayIconRegistry {
             entry.callback_msg = nid.u_callback_message;
         }
         if (nid.u_flags & NIF_ICON.0) != 0 {
-            destroy_icon_safe(entry.hicon);
-            entry.hicon = clone_icon_safe(nid.h_icon as isize);
+            let cloned = clone_icon_safe(nid.h_icon as isize);
+            if cloned != 0 {
+                destroy_icon_safe(entry.hicon);
+                entry.hicon = cloned;
+            } else if nid.h_icon == 0 {
+                destroy_icon_safe(entry.hicon);
+                entry.hicon = 0;
+            }
             entry.icon_seq = entry.icon_seq.saturating_add(1);
         }
         if (nid.u_flags & NIF_TIP.0) != 0 {
@@ -182,6 +196,46 @@ impl TrayIconRegistry {
             entry.guid = nid.guid_item;
         }
     }
+
+    /// Backfills icons already held by Explorer without overwriting live `WM_COPYDATA` entries.
+    pub fn merge_explorer_snapshot(&mut self, incoming: Vec<TrayEntry>) -> bool {
+        let mut changed = false;
+        for item in incoming {
+            let exists = self
+                .entries
+                .iter()
+                .any(|e| e.target_hwnd == item.target_hwnd && e.uid == item.uid);
+            if exists {
+                destroy_icon_safe(item.hicon);
+                continue;
+            }
+            self.entries.push(item);
+            changed = true;
+        }
+        if changed {
+            self.revision = self.revision.saturating_add(1);
+        }
+        changed
+    }
+}
+
+/// Parses variable-length `ShellTrayDataPacket` (`V1`, `V2`, `V3`, `V4`) from `WM_COPYDATA`.
+pub fn parse_shell_tray_copydata(dw_data: usize, bytes: &[u8]) -> Option<(u32, NotifyIconData32)> {
+    if dw_data != 1 || bytes.len() < SHELL_TRAY_HEADER_BYTES + MIN_NOTIFY_ICON_BYTES {
+        return None;
+    }
+    let sig = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    if sig != SHELL_TRAY_SIGNATURE {
+        return None;
+    }
+    let msg = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let nid_size = core::mem::size_of::<NotifyIconData32>();
+    let mut padded = vec![0u8; nid_size];
+    let payload = &bytes[SHELL_TRAY_HEADER_BYTES..];
+    let copy_len = payload.len().min(nid_size);
+    padded[..copy_len].copy_from_slice(&payload[..copy_len]);
+    let nid = unsafe { core::ptr::read_unaligned(padded.as_ptr().cast::<NotifyIconData32>()) };
+    Some((msg, nid))
 }
 
 impl Drop for TrayIconRegistry {
@@ -234,8 +288,11 @@ pub fn dispatch_tray_click(entry: &TrayEntry, right_click: bool, screen_x: i32, 
 /// Topmost hidden `Shell_TrayWnd` proxy intercepting `WM_COPYDATA` tray events safely.
 pub struct TrayProxyHost {
     proxy_hwnd: HWND,
+    notify_hwnd: HWND,
     state_ptr: *mut Arc<Mutex<TrayIconRegistry>>,
+    registry: Arc<Mutex<TrayIconRegistry>>,
     last_topmost_ms: u64,
+    last_backfill_ms: u64,
 }
 
 impl TrayProxyHost {
@@ -249,6 +306,15 @@ impl TrayProxyHost {
             ..Default::default()
         };
         let _ = unsafe { RegisterClassW(&wc) };
+
+        let notify_cls: Vec<u16> = "TrayNotifyWnd\0".encode_utf16().collect();
+        let nwc = WNDCLASSW {
+            lpfnWndProc: Some(def_notify_proc),
+            hInstance: hinst,
+            lpszClassName: PCWSTR(notify_cls.as_ptr()),
+            ..Default::default()
+        };
+        let _ = unsafe { RegisterClassW(&nwc) };
 
         let state_ptr = Box::into_raw(Box::new(Arc::clone(&registry)));
         let Ok(hwnd) = (unsafe {
@@ -271,30 +337,83 @@ impl TrayProxyHost {
             return None;
         };
 
-        broadcast_taskbar_created_nonblocking();
+        let notify_hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                PCWSTR(notify_cls.as_ptr()),
+                PCWSTR::null(),
+                WS_CHILD,
+                0,
+                0,
+                1,
+                1,
+                hwnd,
+                None,
+                hinst,
+                None,
+            )
+        }
+        .unwrap_or_default();
+
+        allow_uipi_tray_messages(hwnd);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+
+        let initial_items = collect_explorer_tray_entries();
+        if !initial_items.is_empty() {
+            if let Ok(mut reg) = registry.lock() {
+                let _ = reg.merge_explorer_snapshot(initial_items);
+            }
+        }
+        notify_taskbar_created_async();
         Some(Self {
             proxy_hwnd: hwnd,
+            notify_hwnd,
             state_ptr,
+            registry,
             last_topmost_ms: 0,
+            last_backfill_ms: 0,
         })
     }
 
     pub fn keep_topmost(&mut self, now_tick_ms: u64) {
-        if now_tick_ms.saturating_sub(self.last_topmost_ms) < 2_000 {
-            return;
+        if now_tick_ms.saturating_sub(self.last_topmost_ms) >= KEEP_TOPMOST_INTERVAL_MS {
+            self.last_topmost_ms = now_tick_ms;
+            if !self.proxy_hwnd.0.is_null() {
+                let cls: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+                let first = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) };
+                if first != Ok(self.proxy_hwnd) {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            self.proxy_hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
         }
-        self.last_topmost_ms = now_tick_ms;
-        if !self.proxy_hwnd.0.is_null() {
-            unsafe {
-                let _ = SetWindowPos(
-                    self.proxy_hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+
+        if now_tick_ms.saturating_sub(self.last_backfill_ms) >= EXPLORER_BACKFILL_INTERVAL_MS {
+            self.last_backfill_ms = now_tick_ms;
+            let items = collect_explorer_tray_entries();
+            if !items.is_empty() {
+                if let Ok(mut reg) = self.registry.lock() {
+                    let _ = reg.merge_explorer_snapshot(items);
+                }
             }
         }
     }
@@ -302,6 +421,11 @@ impl TrayProxyHost {
 
 impl Drop for TrayProxyHost {
     fn drop(&mut self) {
+        if !self.notify_hwnd.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(self.notify_hwnd);
+            }
+        }
         if !self.proxy_hwnd.0.is_null() {
             unsafe {
                 let _ = SetWindowLongPtrW(self.proxy_hwnd, GWLP_USERDATA, 0);
@@ -312,8 +436,39 @@ impl Drop for TrayProxyHost {
             unsafe { drop(Box::from_raw(self.state_ptr)) };
             self.state_ptr = core::ptr::null_mut();
         }
-        broadcast_taskbar_created_nonblocking();
+        notify_taskbar_created_async();
     }
+}
+
+fn allow_uipi_tray_messages(hwnd: HWND) {
+    let taskbar_msg_wide: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+    let taskbar_msg = unsafe { RegisterWindowMessageW(PCWSTR(taskbar_msg_wide.as_ptr())) };
+    for msg in [WM_COPYDATA, WM_COMMAND, taskbar_msg] {
+        if msg != 0 {
+            unsafe {
+                let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
+            }
+        }
+    }
+}
+
+fn notify_taskbar_created_async() {
+    let taskbar_msg_wide: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+    let msg_id = unsafe { RegisterWindowMessageW(PCWSTR(taskbar_msg_wide.as_ptr())) };
+    if msg_id != 0 {
+        unsafe {
+            let _ = SendNotifyMessageW(HWND_BROADCAST, msg_id, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+unsafe extern "system" fn def_notify_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 unsafe extern "system" fn proxy_wnd_proc(
@@ -333,25 +488,24 @@ unsafe extern "system" fn proxy_wnd_proc(
     }
     if msg == WM_COPYDATA && lparam.0 != 0 {
         let cds = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
-        if cds.dwData == 1
-            && cds.cbData as usize >= core::mem::size_of::<ShellTrayDataPacket>()
-            && !cds.lpData.is_null()
-        {
-            let pkt = unsafe { *(cds.lpData as *const ShellTrayDataPacket) };
-            let sig = pkt.dw_signature;
-            if sig == SHELL_TRAY_SIGNATURE {
+        let mut applied = false;
+        if cds.dwData == 1 && !cds.lpData.is_null() && cds.cbData > 0 {
+            let len = (cds.cbData as usize).min(4096);
+            let raw_bytes = unsafe { core::slice::from_raw_parts(cds.lpData.cast::<u8>(), len) };
+            if let Some((tray_msg, nid)) = parse_shell_tray_copydata(cds.dwData, raw_bytes) {
                 let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
                 if ptr != 0 {
                     let reg = unsafe { &*(ptr as *const Arc<Mutex<TrayIconRegistry>>) };
                     if let Ok(mut guard) = reg.lock() {
-                        let _ = guard.apply_packet(pkt.dw_message, &pkt.nid);
+                        applied = guard.apply_packet(tray_msg, &nid);
                     }
                 }
             }
         }
-        return forward_to_explorer_tray(hwnd, msg, wparam, lparam);
+        let forwarded = forward_to_explorer_tray(hwnd, msg, wparam, lparam);
+        return LRESULT(if applied || forwarded.0 != 0 { 1 } else { 0 });
     }
-    if msg == WM_COMMAND {
+    if msg == WM_COMMAND || msg == WM_ACTIVATEAPP || (msg >= WM_USER && msg < 0xC000) {
         return forward_to_explorer_tray(hwnd, msg, wparam, lparam);
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -392,7 +546,7 @@ fn find_explorer_tray(exclude: HWND) -> HWND {
     HWND::default()
 }
 
-fn clone_icon_safe(raw_hicon: isize) -> isize {
+pub(crate) fn clone_icon_safe(raw_hicon: isize) -> isize {
     if raw_hicon == 0 {
         return 0;
     }
@@ -400,7 +554,7 @@ fn clone_icon_safe(raw_hicon: isize) -> isize {
     unsafe { CopyIcon(h) }.map(|c| c.0 as isize).unwrap_or(0)
 }
 
-fn destroy_icon_safe(raw_hicon: isize) {
+pub(crate) fn destroy_icon_safe(raw_hicon: isize) {
     if raw_hicon == 0 {
         return;
     }

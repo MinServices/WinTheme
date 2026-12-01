@@ -192,8 +192,8 @@ impl MenuBarController {
                 let items: Vec<TrayEntry> = reg
                     .entries
                     .iter()
-                    .filter(|e| !e.hidden && e.hicon != 0)
-                    .take(16)
+                    .filter(|e| !e.hidden && (e.hicon != 0 || e.target_hwnd != 0))
+                    .take(32)
                     .cloned()
                     .collect();
                 (reg.revision, items)
