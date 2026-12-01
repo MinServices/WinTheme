@@ -88,6 +88,38 @@ export const TrayStartupSettingsView: React.FC = () => {
 
   if (!snapshot || !settings) return null;
 
+  const commitAppSettingsPatch = async (patch: Partial<AppSettingsDto>) => {
+    const latest = useWinThemeStore.getState().snapshot?.appSettings ?? settings;
+    const next: AppSettingsDto = {
+      ...latest,
+      ...patch,
+      updateFeedUrl: DEFAULT_GITHUB_RELEASE_URL,
+    };
+    try {
+      if (patch.language) applyLocaleStore(patch.language);
+      if (patch.uiPalette) applyPaletteStore(patch.uiPalette);
+      await updateSettings(next);
+      toast.success(ctx.t("message.settingsSaved"));
+    } catch (err) {
+      toast.error(parseError(err));
+      const cur = useWinThemeStore.getState().snapshot?.appSettings;
+      if (cur) {
+        form.reset({
+          startWithWindows: cur.startWithWindows,
+          startMinimizedToTray: cur.startMinimizedToTray,
+          closeToTray: cur.closeToTray,
+          language: cur.language,
+          uiPalette: cur.uiPalette,
+          appThemeMode: cur.appThemeMode ?? "dark",
+          uiSurfaceStyle: cur.uiSurfaceStyle ?? "solid",
+          liquidGlassFrost: cur.liquidGlassFrost ?? 52,
+          antiFreezeGuard: cur.antiFreezeGuard ?? true,
+          autoCheckUpdates: cur.autoCheckUpdates ?? true,
+        });
+      }
+    }
+  };
+
   const handleSaveSettings = async (values: AppSettingsFormValues) => {
     const next: AppSettingsDto = {
       ...settings,
@@ -184,7 +216,11 @@ export const TrayStartupSettingsView: React.FC = () => {
                     <FormControl>
                       <Switch
                         checked={field.value}
-                        onCheckedChange={field.onChange}
+                        disabled={busy}
+                        onCheckedChange={(checked) => {
+                          field.onChange(checked);
+                          void commitAppSettingsPatch({ startWithWindows: checked });
+                        }}
                       />
                     </FormControl>
                   </FormItem>
@@ -202,7 +238,11 @@ export const TrayStartupSettingsView: React.FC = () => {
                     <FormControl>
                       <Switch
                         checked={field.value}
-                        onCheckedChange={field.onChange}
+                        disabled={busy}
+                        onCheckedChange={(checked) => {
+                          field.onChange(checked);
+                          void commitAppSettingsPatch({ startMinimizedToTray: checked });
+                        }}
                       />
                     </FormControl>
                   </FormItem>
@@ -220,7 +260,11 @@ export const TrayStartupSettingsView: React.FC = () => {
                     <FormControl>
                       <Switch
                         checked={field.value}
-                        onCheckedChange={field.onChange}
+                        disabled={busy}
+                        onCheckedChange={(checked) => {
+                          field.onChange(checked);
+                          void commitAppSettingsPatch({ closeToTray: checked });
+                        }}
                       />
                     </FormControl>
                   </FormItem>
@@ -238,7 +282,13 @@ export const TrayStartupSettingsView: React.FC = () => {
                         <ComboBox
                           options={languageOptions}
                           value={field.value}
-                          onChange={(val) => val && field.onChange(val)}
+                          disabled={busy}
+                          onChange={(val) => {
+                            if (!val) return;
+                            const lang = val as AppSettingsDto["language"];
+                            field.onChange(lang);
+                            void commitAppSettingsPatch({ language: lang });
+                          }}
                           allowDeselect={false}
                           className="w-full"
                         />
@@ -257,7 +307,13 @@ export const TrayStartupSettingsView: React.FC = () => {
                         <ComboBox
                           options={paletteOptions}
                           value={field.value}
-                          onChange={(val) => val && field.onChange(val)}
+                          disabled={busy}
+                          onChange={(val) => {
+                            if (!val) return;
+                            const pal = val as AppSettingsDto["uiPalette"];
+                            field.onChange(pal);
+                            void commitAppSettingsPatch({ uiPalette: pal });
+                          }}
                           allowDeselect={false}
                           className="w-full"
                         />
@@ -284,6 +340,9 @@ export const TrayStartupSettingsView: React.FC = () => {
           <AppUpdaterSectionCard
             form={form}
             appVersion={snapshot.appVersion}
+            onToggleAutoCheck={(checked) => {
+              void commitAppSettingsPatch({ autoCheckUpdates: checked });
+            }}
           />
         </form>
       </Form>

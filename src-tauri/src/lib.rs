@@ -29,6 +29,12 @@ use services::auto_switch_service::{auto_switch_scheduler, tray_service};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let _ = std::env::set_current_dir(exe_dir);
+        }
+    }
+
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|arg| arg == "--shell-watchdog") {
         let pid = args
@@ -64,13 +70,14 @@ pub fn run() {
     tauri::Builder::default()
         .manage(container)
         .setup(move |app| {
-            tray_service::setup_system_tray(app.handle())?;
+            tray_service::ensure_system_tray_with_retry(app.handle());
             auto_switch_scheduler::spawn_background_scheduler(app.handle().clone());
             auto_switch_scheduler::spawn_background_update_checker(app.handle().clone());
 
             if let Some(win_cfg) = app.config().app.windows.first() {
                 let win = tauri::WebviewWindowBuilder::from_config(app, win_cfg)?
                     .visible(!start_minimized)
+                    .skip_taskbar(start_minimized)
                     .build()?;
                 let (surface, app_mode, guard_enabled, live_heavy) =
                     app.state::<AppContainer>().current_window_glass_spec();
@@ -84,6 +91,8 @@ pub fn run() {
                 if !start_minimized {
                     let _ = win.show();
                     let _ = win.set_focus();
+                } else {
+                    let _ = win.hide();
                 }
             }
             Ok(())
@@ -96,6 +105,7 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if container.should_close_to_tray() {
                     api.prevent_close();
+                    let _ = window.set_skip_taskbar(true);
                     let _ = window.hide();
                 } else {
                     container.shutdown_all();

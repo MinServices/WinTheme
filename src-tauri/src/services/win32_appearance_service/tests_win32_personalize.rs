@@ -7,7 +7,10 @@ use super::registry_personalize::{
     abgr_dword_to_hex, build_accent_palette_bytes, extract_start_color_menu_abgr,
     hex_to_abgr_dword, hex_to_argb_dword,
 };
-use super::startup_registry::build_startup_command_value;
+use super::startup_registry::{
+    build_startup_command_value, is_startup_approved_bytes_enabled, is_temp_or_dev_binary_path,
+    parse_executable_from_run_command, resolve_preferred_startup_exe,
+};
 use super::wallpaper_preview::{
     classify_wallpaper_media, encode_base64_standard, is_live_desktop_media,
     load_wallpaper_preview_data_url, WallpaperMediaKind,
@@ -54,6 +57,58 @@ fn formats_startup_registry_command_with_minimized_flag() {
         build_startup_command_value(exe, false),
         "\"C:\\Program Files\\WinTheme\\wintheme.exe\""
     );
+}
+
+#[test]
+fn parses_run_commands_and_detects_dev_temp_and_approval_flags() {
+    assert_eq!(
+        parse_executable_from_run_command("\"C:\\Program Files\\WinTheme\\wintheme.exe\" --minimized"),
+        Some(Path::new("C:\\Program Files\\WinTheme\\wintheme.exe").to_path_buf())
+    );
+    assert_eq!(
+        parse_executable_from_run_command("C:\\Program Files\\WinTheme\\wintheme.exe --minimized"),
+        Some(Path::new("C:\\Program Files\\WinTheme\\wintheme.exe").to_path_buf())
+    );
+    assert_eq!(parse_executable_from_run_command("   "), None);
+    assert_eq!(parse_executable_from_run_command("\"C:\\unclosed.exe"), None);
+
+    assert!(is_temp_or_dev_binary_path(Path::new(
+        "C:\\Users\\Min\\AppData\\Local\\Temp\\wt_target\\debug\\wintheme.exe"
+    )));
+    assert!(is_temp_or_dev_binary_path(Path::new(
+        "H:\\Project\\Windows app\\WinTheme\\src-tauri\\target\\debug\\wintheme.exe"
+    )));
+    assert!(!is_temp_or_dev_binary_path(Path::new(
+        "C:\\Program Files\\WinTheme\\wintheme.exe"
+    )));
+    assert!(!is_temp_or_dev_binary_path(Path::new(
+        "C:\\Users\\Min\\AppData\\Local\\Programs\\WinTheme\\wintheme.exe"
+    )));
+
+    assert!(is_startup_approved_bytes_enabled(&[]));
+    assert!(is_startup_approved_bytes_enabled(&[0x02, 0, 0, 0]));
+    assert!(is_startup_approved_bytes_enabled(&[0x06, 0, 0, 0]));
+    assert!(!is_startup_approved_bytes_enabled(&[0x03, 0, 0, 0, 0x56]));
+    assert!(!is_startup_approved_bytes_enabled(&[0x01]));
+}
+
+#[test]
+fn redirects_dev_temp_exe_to_existing_installed_candidate() {
+    let dir = create_temp_test_dir("startup_exe_pref");
+    let installed = dir.join("wintheme.exe");
+    std::fs::write(&installed, b"MZ").expect("write dummy exe");
+
+    let dev_exe = Path::new("C:\\Users\\Min\\AppData\\Local\\Temp\\wt_target\\debug\\wintheme.exe");
+    assert_eq!(
+        resolve_preferred_startup_exe(dev_exe, std::slice::from_ref(&installed)),
+        installed
+    );
+
+    let prod_exe = Path::new("C:\\Program Files\\WinTheme\\wintheme.exe");
+    let missing = dir.join("missing.exe");
+    assert_eq!(resolve_preferred_startup_exe(prod_exe, &[missing]), prod_exe);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

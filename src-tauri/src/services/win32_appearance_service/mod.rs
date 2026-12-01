@@ -30,7 +30,8 @@ pub use registry_personalize::{
     PersonalizeWriteSpec,
 };
 pub use startup_registry::{
-    build_startup_command_value, read_windows_startup_enabled, sync_windows_startup_registry,
+    build_startup_command_value, read_windows_startup_enabled, reconcile_windows_startup,
+    sync_windows_startup_registry,
 };
 pub use wallpaper_controller::{
     apply_wallpaper_and_broadcast, broadcast_theme_change, launch_native_theme_file,

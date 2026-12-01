@@ -26,11 +26,13 @@ import { parseError } from "@/utils/systemUtil";
 interface AppUpdaterSectionCardProps {
   form: UseFormReturn<AppSettingsFormValues>;
   appVersion: string;
+  onToggleAutoCheck?: (checked: boolean) => void;
 }
 
 export const AppUpdaterSectionCard: React.FC<AppUpdaterSectionCardProps> = ({
   form,
   appVersion,
+  onToggleAutoCheck,
 }) => {
   const { t } = useWinTheme();
   const busy = useWinThemeStore((s) => s.busy);
@@ -104,7 +106,11 @@ export const AppUpdaterSectionCard: React.FC<AppUpdaterSectionCardProps> = ({
               <FormControl>
                 <Switch
                   checked={field.value}
-                  onCheckedChange={field.onChange}
+                  disabled={busy}
+                  onCheckedChange={(checked) => {
+                    field.onChange(checked);
+                    onToggleAutoCheck?.(checked);
+                  }}
                 />
               </FormControl>
             </FormItem>

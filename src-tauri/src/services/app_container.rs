@@ -41,7 +41,7 @@ use crate::services::win32_appearance_service::{
     classify_wallpaper_media, is_dwm_composition_enabled, is_live_desktop_media,
     launch_native_theme_file, load_wallpaper_preview_data_url, read_current_wallpaper_path,
     read_cursor_schemes, read_live_appearance_from_registry, read_sound_schemes,
-    read_windows_build_number, read_windows_startup_enabled, resolve_safe_glass_strategy,
+    read_windows_build_number, reconcile_windows_startup, resolve_safe_glass_strategy,
     stop_live_wallpaper_on_desktop, sync_desktop_windows_chrome, sync_windows_startup_registry,
     write_personalize_and_accent, LocalMediaServer, PersonalizeWriteSpec,
 };
@@ -75,19 +75,16 @@ pub struct AppContainer {
 impl AppContainer {
     /// Initializes the application container using `%LOCALAPPDATA%\WinTheme`.
     pub fn new() -> Result<Self, WinThemeError> {
-        Self::with_data_dir(default_wintheme_data_dir())
+        let container = Self::with_data_dir(default_wintheme_data_dir())?;
+        container.reconcile_startup_on_launch();
+        Ok(container)
     }
 
     /// Initializes the application container at an explicit directory (also used by unit tests).
     pub fn with_data_dir(root_dir: PathBuf) -> Result<Self, WinThemeError> {
         let glass_shell = GlassShellCoordinator::new(root_dir.clone());
         let store = CustomThemeStore::open(root_dir)?;
-        let mut settings = store.load_settings()?;
-        let live_startup = read_windows_startup_enabled();
-        if settings.start_with_windows != live_startup {
-            settings.start_with_windows = live_startup;
-            let _ = store.save_settings(settings);
-        }
+        let _ = store.load_settings()?;
 
         let live = read_live_now();
         let system_themes = scan_windows_themes(&live.current_theme_path);
@@ -108,6 +105,21 @@ impl AppContainer {
         };
         container.sync_glass_shell_runtime(false);
         Ok(container)
+    }
+
+    fn reconcile_startup_on_launch(&self) {
+        let Ok(guard) = self.inner.lock() else {
+            return;
+        };
+        let Ok(mut settings) = guard.store.load_settings() else {
+            return;
+        };
+        let effective =
+            reconcile_windows_startup(settings.start_with_windows, settings.start_minimized_to_tray);
+        if settings.start_with_windows != effective {
+            settings.start_with_windows = effective;
+            let _ = guard.store.save_settings(settings);
+        }
     }
 
     pub fn shutdown_all(&self) {

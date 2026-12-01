@@ -40,7 +40,7 @@ export const TopTitleBar: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const autoEnabled = snapshot?.scheduleConfig.enabled ?? false;
-  const appVersion = snapshot?.appVersion ?? "0.2.1";
+  const appVersion = snapshot?.appVersion ?? "0.2.2";
   const surfaceInfo = SURFACE_META[uiSurfaceStyle];
 
   const handleCycleSurface = async () => {

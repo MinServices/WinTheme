@@ -113,6 +113,23 @@ fn build_tray_menu(app: &AppHandle, lang: SupportedLanguage) -> Result<Menu<Wry>
         .map_err(map_tauri_err)
 }
 
+/// Initializes the System Tray icon immediately, or retries asynchronously during early Windows logon
+/// when Explorer's notification host is not yet ready.
+pub fn ensure_system_tray_with_retry(app: &AppHandle) {
+    if app.tray_by_id(TRAY_ID).is_some() || setup_system_tray(app).is_ok() {
+        return;
+    }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            if app_handle.tray_by_id(TRAY_ID).is_some() || setup_system_tray(&app_handle).is_ok() {
+                break;
+            }
+        }
+    });
+}
+
 /// Initializes the Windows System Tray Icon with localized menu actions and window restoration.
 pub fn setup_system_tray(app: &AppHandle) -> Result<(), WinThemeError> {
     let lang = app.state::<AppContainer>().current_language();
@@ -165,6 +182,7 @@ pub fn refresh_tray_language(app: &AppHandle, lang: SupportedLanguage) -> Result
 /// Restores and focuses the main WinTheme window from the System Tray.
 pub fn show_and_focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_skip_taskbar(false);
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
