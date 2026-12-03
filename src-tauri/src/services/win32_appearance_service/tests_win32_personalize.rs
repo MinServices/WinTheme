@@ -11,6 +11,7 @@ use super::startup_registry::{
     build_startup_command_value, is_startup_approved_bytes_enabled, is_temp_or_dev_binary_path,
     parse_executable_from_run_command, resolve_preferred_startup_exe,
 };
+use super::wallpaper_controller::{is_taskbar_tray_class, push_unique_hwnd};
 use super::wallpaper_preview::{
     classify_wallpaper_media, encode_base64_standard, is_live_desktop_media,
     load_wallpaper_preview_data_url, WallpaperMediaKind,
@@ -219,4 +220,22 @@ fn parses_http_byte_ranges_and_streams_partial_content() {
     assert!(state_resp.contains(r#""kind":"video""#));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn classifies_and_deduplicates_multimonitor_taskbar_hwnds() {
+    assert!(is_taskbar_tray_class("Shell_TrayWnd"));
+    assert!(is_taskbar_tray_class("Shell_SecondaryTrayWnd"));
+    assert!(!is_taskbar_tray_class("Progman"));
+    assert!(!is_taskbar_tray_class("WorkerW"));
+    assert!(!is_taskbar_tray_class(""));
+
+    let mut hwnds = Vec::new();
+    push_unique_hwnd(&mut hwnds, 0);
+    push_unique_hwnd(&mut hwnds, 0x1001);
+    push_unique_hwnd(&mut hwnds, 0x2002);
+    push_unique_hwnd(&mut hwnds, 0x3003);
+    push_unique_hwnd(&mut hwnds, 0x2002);
+    push_unique_hwnd(&mut hwnds, 0);
+    assert_eq!(hwnds, vec![0x1001, 0x2002, 0x3003]);
 }

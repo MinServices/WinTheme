@@ -192,57 +192,341 @@ fn set_wallpaper_win32(path: &Path) -> Result<(), WinThemeError> {
     .map_err(|e| WinThemeError::Win32(format!("SPI_SETDESKWALLPAPER failed: {e}")))
 }
 
+pub(super) fn is_taskbar_tray_class(class_name: &str) -> bool {
+    matches!(class_name, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+pub(super) fn push_unique_hwnd(list: &mut Vec<isize>, raw_hwnd: isize) {
+    if raw_hwnd != 0 && !list.contains(&raw_hwnd) {
+        list.push(raw_hwnd);
+    }
+}
+
 #[cfg(windows)]
 static BROADCAST_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(windows)]
-fn notify_tray_window_class(class_name: &str, lparam: windows::Win32::Foundation::LPARAM) {
+static BROADCAST_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn read_window_class_name(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+#[cfg(windows)]
+fn is_taskbar_child_target_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "DesktopWindowXamlSource"
+            | "Windows.UI.Composition.DesktopWindowContentBridge"
+            | "WorkerW"
+            | "ReBarWindow32"
+    )
+}
+
+#[cfg(windows)]
+fn read_is_system_dark_mode() -> bool {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::WPARAM;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        REG_DWORD, REG_VALUE_TYPE,
     };
 
-    let class_w: Vec<u16> = class_name.encode_utf16().collect();
-    let Ok(tray_hwnd) = (unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) }) else {
-        return;
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let val_name: Vec<u16> = "SystemUsesLightTheme\0".encode_utf16().collect();
+    let mut hkey = HKEY::default();
+    let err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
     };
-    if tray_hwnd.is_invalid() {
-        return;
+    if err != ERROR_SUCCESS {
+        return true;
     }
+
+    let mut data = [0u8; 4];
+    let mut size = data.len() as u32;
+    let mut kind = REG_VALUE_TYPE::default();
+    let q_err = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(val_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(data.as_mut_ptr()),
+            Some(&mut size),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if q_err != ERROR_SUCCESS || size < 4 || kind != REG_DWORD {
+        return true;
+    }
+    u32::from_le_bytes(data) == 0
+}
+
+#[cfg(windows)]
+fn collect_taskbars_by_find_window(class_name: &str, out: &mut Vec<isize>) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
+
+    const MAX_TRAY_SEARCH_PER_CLASS: usize = 32;
+    let class_w: Vec<u16> = class_name.encode_utf16().collect();
+    let mut cursor = HWND::default();
+
+    for _ in 0..MAX_TRAY_SEARCH_PER_CLASS {
+        let Ok(hwnd) = (unsafe {
+            FindWindowExW(
+                HWND::default(),
+                cursor,
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR::null(),
+            )
+        }) else {
+            break;
+        };
+        if hwnd.is_invalid() || hwnd.0.is_null() {
+            break;
+        }
+        push_unique_hwnd(out, hwnd.0 as isize);
+        cursor = hwnd;
+    }
+}
+
+#[cfg(windows)]
+fn collect_all_taskbar_hwnds() -> Vec<windows::Win32::Foundation::HWND> {
+    use core::ffi::c_void;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+
+    let mut raw_hwnds: Vec<isize> = Vec::new();
+    for class_name in ["Shell_TrayWnd\0", "Shell_SecondaryTrayWnd\0"] {
+        collect_taskbars_by_find_window(class_name, &mut raw_hwnds);
+    }
+
+    unsafe extern "system" fn enum_top_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let Some(class_name) = read_window_class_name(hwnd) else {
+            return BOOL(1);
+        };
+        if is_taskbar_tray_class(&class_name) {
+            let list = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
+            push_unique_hwnd(list, hwnd.0 as isize);
+        }
+        BOOL(1)
+    }
+
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_top_cb),
+            LPARAM(&mut raw_hwnds as *mut Vec<isize> as isize),
+        );
+    }
+
+    raw_hwnds
+        .into_iter()
+        .map(|raw| HWND(raw as *mut c_void))
+        .collect()
+}
+
+#[cfg(windows)]
+fn send_timeout_msg(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    lparam: windows::Win32::Foundation::LPARAM,
+    timeout_ms: u32,
+) {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+
     unsafe {
         let _ = SendMessageTimeoutW(
-            tray_hwnd,
-            WM_SETTINGCHANGE,
+            hwnd,
+            msg,
             WPARAM(0),
             lparam,
             SMTO_ABORTIFHUNG,
-            300,
+            timeout_ms,
             None,
         );
     }
 }
 
 #[cfg(windows)]
-fn broadcast_theme_change_win32() {
-    use std::sync::atomic::Ordering;
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
+struct ChildThemeRefreshCtx {
+    immersive_lparam: windows::Win32::Foundation::LPARAM,
+    policy_lparam: windows::Win32::Foundation::LPARAM,
+}
+
+#[cfg(windows)]
+fn notify_taskbar_children(
+    tray_hwnd: windows::Win32::Foundation::HWND,
+    immersive_lparam: windows::Win32::Foundation::LPARAM,
+    policy_lparam: windows::Win32::Foundation::LPARAM,
+) {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, SendNotifyMessageW, HWND_BROADCAST, SMTO_ABORTIFHUNG,
-        WM_SETTINGCHANGE,
+        EnumChildWindows, WM_SETTINGCHANGE, WM_THEMECHANGED,
     };
 
-    let immersive: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
-    let immersive_lparam = LPARAM(immersive.as_ptr() as isize);
-
-    for class_name in ["Shell_TrayWnd\0", "Shell_SecondaryTrayWnd\0"] {
-        notify_tray_window_class(class_name, immersive_lparam);
+    unsafe extern "system" fn enum_child_cb(child: HWND, lparam: LPARAM) -> BOOL {
+        let Some(class_name) = read_window_class_name(child) else {
+            return BOOL(1);
+        };
+        if !is_taskbar_child_target_class(&class_name) {
+            return BOOL(1);
+        }
+        let ctx = unsafe { &*(lparam.0 as *const ChildThemeRefreshCtx) };
+        send_timeout_msg(child, WM_SETTINGCHANGE, ctx.immersive_lparam, 150);
+        send_timeout_msg(child, WM_SETTINGCHANGE, ctx.policy_lparam, 150);
+        send_timeout_msg(child, WM_THEMECHANGED, LPARAM(0), 150);
+        BOOL(1)
     }
+
+    let ctx = ChildThemeRefreshCtx {
+        immersive_lparam,
+        policy_lparam,
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            tray_hwnd,
+            Some(enum_child_cb),
+            LPARAM(&ctx as *const ChildThemeRefreshCtx as isize),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn notify_single_taskbar_window(
+    tray_hwnd: windows::Win32::Foundation::HWND,
+    dark_flag: u32,
+    immersive_lparam: windows::Win32::Foundation::LPARAM,
+    policy_lparam: windows::Win32::Foundation::LPARAM,
+) {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WM_DWMCOMPOSITIONCHANGED, WM_SETTINGCHANGE, WM_THEMECHANGED,
+    };
 
     unsafe {
-        let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), immersive_lparam);
+        let _ = DwmSetWindowAttribute(
+            tray_hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_flag as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
     }
+
+    send_timeout_msg(tray_hwnd, WM_SETTINGCHANGE, immersive_lparam, 300);
+    send_timeout_msg(tray_hwnd, WM_SETTINGCHANGE, policy_lparam, 300);
+    send_timeout_msg(tray_hwnd, WM_THEMECHANGED, LPARAM(0), 200);
+    send_timeout_msg(tray_hwnd, WM_DWMCOMPOSITIONCHANGED, LPARAM(0), 200);
+    notify_taskbar_children(tray_hwnd, immersive_lparam, policy_lparam);
+
+    unsafe {
+        let _ = SetWindowPos(
+            tray_hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn notify_all_taskbar_windows() {
+    use windows::Win32::Foundation::LPARAM;
+
+    let tray_hwnds = collect_all_taskbar_hwnds();
+    if tray_hwnds.is_empty() {
+        return;
+    }
+
+    let dark_flag = u32::from(read_is_system_dark_mode());
+    let immersive: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+    let policy: Vec<u16> = "WindowsThemeElement\0".encode_utf16().collect();
+    let immersive_lparam = LPARAM(immersive.as_ptr() as isize);
+    let policy_lparam = LPARAM(policy.as_ptr() as isize);
+
+    for tray_hwnd in tray_hwnds {
+        notify_single_taskbar_window(tray_hwnd, dark_flag, immersive_lparam, policy_lparam);
+    }
+}
+
+#[cfg(windows)]
+fn broadcast_setting_change_to_all() {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, WM_SETTINGCHANGE};
+
+    let immersive_bg: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+    let policy_bg: Vec<u16> = "WindowsThemeElement\0".encode_utf16().collect();
+    send_timeout_msg(
+        HWND_BROADCAST,
+        WM_SETTINGCHANGE,
+        LPARAM(immersive_bg.as_ptr() as isize),
+        250,
+    );
+    send_timeout_msg(
+        HWND_BROADCAST,
+        WM_SETTINGCHANGE,
+        LPARAM(policy_bg.as_ptr() as isize),
+        250,
+    );
+}
+
+#[cfg(windows)]
+fn run_broadcast_worker_loop() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    loop {
+        while BROADCAST_PENDING.swap(false, Ordering::SeqCst) {
+            notify_all_taskbar_windows();
+            broadcast_setting_change_to_all();
+            std::thread::sleep(Duration::from_millis(150));
+            notify_all_taskbar_windows();
+        }
+        BROADCAST_IN_FLIGHT.store(false, Ordering::SeqCst);
+        if !BROADCAST_PENDING.load(Ordering::SeqCst) {
+            break;
+        }
+        if BROADCAST_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn broadcast_theme_change_win32() {
+    use std::sync::atomic::Ordering;
+
+    notify_all_taskbar_windows();
+    BROADCAST_PENDING.store(true, Ordering::SeqCst);
 
     if BROADCAST_IN_FLIGHT
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -252,33 +536,7 @@ fn broadcast_theme_change_win32() {
     }
 
     // Run bounded broadcast off the caller thread so hung third-party apps cannot freeze WinTheme.
-    std::thread::spawn(move || {
-        let immersive_bg: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
-        let policy_bg: Vec<u16> = "WindowsThemeElement\0".encode_utf16().collect();
-        let l_imm = LPARAM(immersive_bg.as_ptr() as isize);
-        let l_pol = LPARAM(policy_bg.as_ptr() as isize);
-        unsafe {
-            let _ = SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                WPARAM(0),
-                l_imm,
-                SMTO_ABORTIFHUNG,
-                250,
-                None,
-            );
-            let _ = SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                WPARAM(0),
-                l_pol,
-                SMTO_ABORTIFHUNG,
-                250,
-                None,
-            );
-        }
-        BROADCAST_IN_FLIGHT.store(false, Ordering::SeqCst);
-    });
+    std::thread::spawn(run_broadcast_worker_loop);
 }
 
 #[cfg(windows)]
