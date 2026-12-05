@@ -37,7 +37,8 @@ use crate::services::glass_shell_service::running_apps::list_running_hook_candid
 use crate::services::glass_shell_service::GlassShellCoordinator;
 use crate::services::system_theme_service::{expand_windows_env_vars, scan_windows_themes};
 use crate::services::win32_appearance_service::{
-    apply_live_wallpaper_on_desktop, apply_wallpaper_and_broadcast, broadcast_theme_change,
+    apply_live_wallpaper_on_desktop, apply_wallpaper_and_broadcast, apply_wallpaper_only,
+    broadcast_theme_change,
     classify_wallpaper_media, is_dwm_composition_enabled, is_live_desktop_media,
     launch_native_theme_file, load_wallpaper_preview_data_url, read_current_wallpaper_path,
     read_cursor_schemes, read_live_appearance_from_registry, read_sound_schemes,
@@ -1210,16 +1211,16 @@ fn apply_spec_with_rollback(
     fit_style: WallpaperFitStyle,
     previous: &AppearanceSnapshot,
 ) -> Result<(), WinThemeError> {
+    if let Err(err) = apply_wallpaper_only(wallpaper_path, fit_style) {
+        let _ = apply_snapshot_raw(previous);
+        return Err(err);
+    }
     if let Err(err) = write_personalize_and_accent(spec) {
         let _ = apply_snapshot_raw(previous);
         return Err(err);
     }
-    // Notify Explorer Taskbar immediately before 4K wallpaper transcoding begins.
+    // Broadcast once after multi-monitor wallpaper transcoding and Personalize writes finish.
     broadcast_theme_change();
-    if let Err(err) = apply_wallpaper_and_broadcast(wallpaper_path, fit_style) {
-        let _ = apply_snapshot_raw(previous);
-        return Err(err);
-    }
     Ok(())
 }
 
@@ -1242,9 +1243,9 @@ fn apply_snapshot_raw(snapshot: &AppearanceSnapshot) -> Result<(), WinThemeError
         glass_chrome_accent: false,
         current_theme_path: None,
     };
+    apply_wallpaper_only(&snapshot.appearance.current_wallpaper, WallpaperFitStyle::Fill)?;
     write_personalize_and_accent(&spec)?;
     broadcast_theme_change();
-    apply_wallpaper_and_broadcast(&snapshot.appearance.current_wallpaper, WallpaperFitStyle::Fill)?;
     Ok(())
 }
 

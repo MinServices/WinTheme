@@ -30,8 +30,8 @@ pub fn broadcast_theme_change() {
     broadcast_theme_change_win32();
 }
 
-/// Applies wallpaper (if non-empty) and broadcasts `ImmersiveColorSet` + `WindowsThemeElement` across Windows.
-pub fn apply_wallpaper_and_broadcast(
+/// Applies wallpaper (if non-empty) without broadcasting `WM_SETTINGCHANGE`.
+pub fn apply_wallpaper_only(
     wallpaper_path: &str,
     fit_style: WallpaperFitStyle,
 ) -> Result<(), WinThemeError> {
@@ -52,6 +52,16 @@ pub fn apply_wallpaper_and_broadcast(
     } else {
         let _ = fit_style;
     }
+
+    Ok(())
+}
+
+/// Applies wallpaper (if non-empty) and broadcasts `ImmersiveColorSet` + `WindowsThemeElement` across Windows.
+pub fn apply_wallpaper_and_broadcast(
+    wallpaper_path: &str,
+    fit_style: WallpaperFitStyle,
+) -> Result<(), WinThemeError> {
+    apply_wallpaper_only(wallpaper_path, fit_style)?;
 
     #[cfg(windows)]
     broadcast_theme_change_win32();
@@ -226,15 +236,12 @@ fn read_window_class_name(hwnd: windows::Win32::Foundation::HWND) -> Option<Stri
 fn is_taskbar_child_target_class(class_name: &str) -> bool {
     matches!(
         class_name,
-        "DesktopWindowXamlSource"
-            | "Windows.UI.Composition.DesktopWindowContentBridge"
-            | "WorkerW"
-            | "ReBarWindow32"
+        "DesktopWindowXamlSource" | "WorkerW" | "ReBarWindow32"
     )
 }
 
 #[cfg(windows)]
-fn read_is_system_dark_mode() -> bool {
+fn read_hkcu_dword(subkey_nul: &str, val_name_nul: &str) -> Option<u32> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
@@ -242,10 +249,8 @@ fn read_is_system_dark_mode() -> bool {
         REG_DWORD, REG_VALUE_TYPE,
     };
 
-    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
-        .encode_utf16()
-        .collect();
-    let val_name: Vec<u16> = "SystemUsesLightTheme\0".encode_utf16().collect();
+    let subkey: Vec<u16> = subkey_nul.encode_utf16().collect();
+    let val_name: Vec<u16> = val_name_nul.encode_utf16().collect();
     let mut hkey = HKEY::default();
     let err = unsafe {
         RegOpenKeyExW(
@@ -257,7 +262,7 @@ fn read_is_system_dark_mode() -> bool {
         )
     };
     if err != ERROR_SUCCESS {
-        return true;
+        return None;
     }
 
     let mut data = [0u8; 4];
@@ -277,9 +282,62 @@ fn read_is_system_dark_mode() -> bool {
         let _ = RegCloseKey(hkey);
     }
     if q_err != ERROR_SUCCESS || size < 4 || kind != REG_DWORD {
-        return true;
+        return None;
     }
-    u32::from_le_bytes(data) == 0
+    Some(u32::from_le_bytes(data))
+}
+
+#[cfg(windows)]
+fn write_hkcu_dword(subkey_nul: &str, val_name_nul: &str, value: u32) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_DWORD, REG_OPTION_NON_VOLATILE,
+    };
+
+    let subkey: Vec<u16> = subkey_nul.encode_utf16().collect();
+    let val_name: Vec<u16> = val_name_nul.encode_utf16().collect();
+    let mut hkey = HKEY::default();
+    let open_err = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if open_err != ERROR_SUCCESS {
+        return false;
+    }
+    let set_err = unsafe {
+        RegSetValueExW(
+            hkey,
+            PCWSTR(val_name.as_ptr()),
+            0,
+            REG_DWORD,
+            Some(&value.to_le_bytes()),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    set_err == ERROR_SUCCESS
+}
+
+#[cfg(windows)]
+fn read_is_system_dark_mode() -> bool {
+    read_hkcu_dword(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0",
+        "SystemUsesLightTheme\0",
+    )
+    .map(|v| v == 0)
+    .unwrap_or(true)
 }
 
 #[cfg(windows)]
@@ -382,9 +440,7 @@ fn notify_taskbar_children(
     policy_lparam: windows::Win32::Foundation::LPARAM,
 ) {
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, WM_SETTINGCHANGE, WM_THEMECHANGED,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, WM_SETTINGCHANGE};
 
     unsafe extern "system" fn enum_child_cb(child: HWND, lparam: LPARAM) -> BOOL {
         let Some(class_name) = read_window_class_name(child) else {
@@ -396,7 +452,6 @@ fn notify_taskbar_children(
         let ctx = unsafe { &*(lparam.0 as *const ChildThemeRefreshCtx) };
         send_timeout_msg(child, WM_SETTINGCHANGE, ctx.immersive_lparam, 150);
         send_timeout_msg(child, WM_SETTINGCHANGE, ctx.policy_lparam, 150);
-        send_timeout_msg(child, WM_THEMECHANGED, LPARAM(0), 150);
         BOOL(1)
     }
 
@@ -420,12 +475,9 @@ fn notify_single_taskbar_window(
     immersive_lparam: windows::Win32::Foundation::LPARAM,
     policy_lparam: windows::Win32::Foundation::LPARAM,
 ) {
-    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Foundation::LPARAM;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_DWMCOMPOSITIONCHANGED, WM_SETTINGCHANGE, WM_THEMECHANGED,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{WM_SETTINGCHANGE, WM_THEMECHANGED};
 
     unsafe {
         let _ = DwmSetWindowAttribute(
@@ -439,20 +491,7 @@ fn notify_single_taskbar_window(
     send_timeout_msg(tray_hwnd, WM_SETTINGCHANGE, immersive_lparam, 300);
     send_timeout_msg(tray_hwnd, WM_SETTINGCHANGE, policy_lparam, 300);
     send_timeout_msg(tray_hwnd, WM_THEMECHANGED, LPARAM(0), 200);
-    send_timeout_msg(tray_hwnd, WM_DWMCOMPOSITIONCHANGED, LPARAM(0), 200);
     notify_taskbar_children(tray_hwnd, immersive_lparam, policy_lparam);
-
-    unsafe {
-        let _ = SetWindowPos(
-            tray_hwnd,
-            HWND::default(),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-    }
 }
 
 #[cfg(windows)]
@@ -473,6 +512,46 @@ fn notify_all_taskbar_windows() {
     for tray_hwnd in tray_hwnds {
         notify_single_taskbar_window(tray_hwnd, dark_flag, immersive_lparam, policy_lparam);
     }
+}
+
+#[cfg(windows)]
+fn pulse_taskbar_acrylic_and_accent_registry() {
+    use std::time::Duration;
+
+    const PERSONALIZE_KEY: &str =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0";
+    const ACCENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent\0";
+    const ENABLE_TRANSPARENCY: &str = "EnableTransparency\0";
+    const ACCENT_COLOR_MENU: &str = "AccentColorMenu\0";
+
+    let transp = read_hkcu_dword(PERSONALIZE_KEY, ENABLE_TRANSPARENCY);
+    let accent_menu = read_hkcu_dword(ACCENT_KEY, ACCENT_COLOR_MENU);
+
+    let toggled_transp = transp == Some(1);
+    let toggled_accent = accent_menu.is_some();
+
+    if !toggled_transp && !toggled_accent {
+        return;
+    }
+
+    if toggled_transp {
+        let _ = write_hkcu_dword(PERSONALIZE_KEY, ENABLE_TRANSPARENCY, 0);
+    }
+    if let Some(orig_accent) = accent_menu {
+        let _ = write_hkcu_dword(ACCENT_KEY, ACCENT_COLOR_MENU, orig_accent ^ 1);
+    }
+
+    notify_all_taskbar_windows();
+    std::thread::sleep(Duration::from_millis(45));
+
+    if toggled_transp {
+        let _ = write_hkcu_dword(PERSONALIZE_KEY, ENABLE_TRANSPARENCY, 1);
+    }
+    if let Some(orig_accent) = accent_menu {
+        let _ = write_hkcu_dword(ACCENT_KEY, ACCENT_COLOR_MENU, orig_accent);
+    }
+
+    notify_all_taskbar_windows();
 }
 
 #[cfg(windows)]
@@ -503,7 +582,7 @@ fn run_broadcast_worker_loop() {
 
     loop {
         while BROADCAST_PENDING.swap(false, Ordering::SeqCst) {
-            notify_all_taskbar_windows();
+            pulse_taskbar_acrylic_and_accent_registry();
             broadcast_setting_change_to_all();
             std::thread::sleep(Duration::from_millis(150));
             notify_all_taskbar_windows();

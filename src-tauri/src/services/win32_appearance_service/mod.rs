@@ -34,8 +34,8 @@ pub use startup_registry::{
     sync_windows_startup_registry,
 };
 pub use wallpaper_controller::{
-    apply_wallpaper_and_broadcast, broadcast_theme_change, launch_native_theme_file,
-    pick_file_with_dialog, read_current_wallpaper_path, DialogFilterKind,
+    apply_wallpaper_and_broadcast, apply_wallpaper_only, broadcast_theme_change,
+    launch_native_theme_file, pick_file_with_dialog, read_current_wallpaper_path, DialogFilterKind,
 };
 pub use wallpaper_preview::{
     classify_wallpaper_media, is_live_desktop_media, load_wallpaper_preview_data_url,
