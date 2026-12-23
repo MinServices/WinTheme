@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  path_filters:
+    - "!out/**"
+    - "!.next/**"
+    - "!Installer/bin/**"
+    - "!Installer/obj/**"
+    - "!Installer/publish/**"
+    - "!src-tauri/gen/**"
+    - "!src-tauri/target/**"
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        Enforce strict TypeScript safety (no `any` or unsafe casts without validation).
+        Check React 19 / Next.js client-server boundaries and ensure Tauri invoke calls handle errors cleanly.
+        Keep UI strings compatible with existing multi-language support (English & Vietnamese).
+    - path: "src-tauri/**"
+      instructions: |
+        Avoid `unwrap()` and `expect()` in production Rust code outside tests and poisoned-lock handling; propagate errors cleanly.
+        Verify Win32 API calls, registry operations, DWM/Acrylic brushes, file handles, and unsafe FFI boundaries check return values, bounds, and lifetimes properly.
+        Ensure changes preserve multi-monitor and Windows startup/tray resilience.
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+
+chat:
+  auto_reply: true

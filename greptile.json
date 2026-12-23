@@ -1,0 +1,29 @@
+{
+  "strictness": 2,
+  "commentTypes": ["logic", "syntax"],
+  "statusCheck": true,
+  "ignorePatterns": "out/**\n.next/**\nInstaller/bin/**\nInstaller/obj/**\nInstaller/publish/**\nsrc-tauri/target/**\nsrc-tauri/gen/**\npackage-lock.json\npnpm-lock.yaml",
+  "instructions": "Review changes for WinTheme (Tauri v2 + Rust Windows backend + Next.js/React frontend). Prioritize Win32 API safety, multi-monitor/taskbar behavior, error propagation without unwrap()/expect() in production Rust, and clean TypeScript types. Keep feedback concise and actionable.",
+  "customContext": {
+    "rules": [
+      {
+        "rule": "Do not introduce unwrap() or expect() in production Rust code outside tests.",
+        "scope": ["src-tauri/**/*.rs"]
+      },
+      {
+        "rule": "Validate Win32 handles, registry writes, and pointer/buffer bounds in Windows native modules.",
+        "scope": ["src-tauri/**/*.rs"]
+      },
+      {
+        "rule": "Keep Next.js static export compatibility (no runtime Node-only APIs in client pages).",
+        "scope": ["src/**"]
+      }
+    ],
+    "files": [
+      {
+        "path": "AGENTS.md",
+        "description": "Repository coding standards and verification commands for WinTheme."
+      }
+    ]
+  }
+}
