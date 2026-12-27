@@ -24,6 +24,7 @@ use crate::services::auto_switch_service::context_guard::{
 use crate::services::auto_switch_service::solar_calculator::{
     compute_solar_schedule, current_local_clock,
 };
+use crate::services::appearance_transition_gate::AppearanceTransitionGate;
 use crate::services::custom_theme_service::shell_store::{
     delete_hook_exclusion as store_delete_hook_exclusion,
     list_hook_exclusions as store_list_hook_exclusions,
@@ -69,6 +70,7 @@ struct InnerState {
 #[derive(Clone)]
 pub struct AppContainer {
     inner: Arc<Mutex<InnerState>>,
+    appearance_transition_gate: Arc<AppearanceTransitionGate>,
     glass_shell: GlassShellCoordinator,
     explicit_quit: Arc<AtomicBool>,
 }
@@ -101,6 +103,7 @@ impl AppContainer {
                 last_auto_event_message: String::new(),
                 manual_override: None,
             })),
+            appearance_transition_gate: Arc::new(AppearanceTransitionGate::new()),
             glass_shell,
             explicit_quit: Arc::new(AtomicBool::new(false)),
         };
@@ -285,7 +288,7 @@ impl AppContainer {
         theme_id: &str,
         method: &str,
     ) -> Result<AppFullSnapshot, WinThemeError> {
-        self.apply_builtin_theme_internal(theme_id, method, true)
+        self.with_appearance_transition(|| self.apply_builtin_theme_internal(theme_id, method, true))
     }
 
     fn apply_builtin_theme_internal(
@@ -338,7 +341,7 @@ impl AppContainer {
     }
 
     pub fn switch_quick_mode(&self, mode: ThemeMode) -> Result<AppFullSnapshot, WinThemeError> {
-        self.switch_quick_mode_internal(mode, true)
+        self.with_appearance_transition(|| self.switch_quick_mode_internal(mode, true))
     }
 
     fn switch_quick_mode_internal(
@@ -386,6 +389,14 @@ impl AppContainer {
     }
 
     pub fn apply_custom_theme(
+        &self,
+        id: &str,
+        phase_override: Option<ThemeMode>,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
+        self.with_appearance_transition(|| self.apply_custom_theme_internal(id, phase_override))
+    }
+
+    fn apply_custom_theme_internal(
         &self,
         id: &str,
         phase_override: Option<ThemeMode>,
@@ -457,6 +468,13 @@ impl AppContainer {
         &self,
         config: AutoSwitchConfig,
     ) -> Result<AppFullSnapshot, WinThemeError> {
+        self.with_appearance_transition(|| self.update_auto_switch_config_internal(config))
+    }
+
+    fn update_auto_switch_config_internal(
+        &self,
+        config: AutoSwitchConfig,
+    ) -> Result<AppFullSnapshot, WinThemeError> {
         {
             let guard = self
                 .inner
@@ -464,7 +482,7 @@ impl AppContainer {
                 .map_err(|_| WinThemeError::Win32("state lock poisoned".to_string()))?;
             let _ = guard.store.save_schedule(config)?;
         }
-        let _ = self.evaluate_auto_switch_tick(true)?;
+        let _ = self.evaluate_auto_switch_tick_internal(true)?;
         self.build_full_snapshot(false)
     }
 
@@ -509,6 +527,23 @@ impl AppContainer {
 
     /// Evaluates auto-switch policy and returns `(did_change_appearance, snapshot)`.
     pub fn evaluate_auto_switch_tick(&self, force: bool) -> Result<(bool, AppFullSnapshot), WinThemeError> {
+        self.with_appearance_transition(|| self.evaluate_auto_switch_tick_internal(force))
+    }
+
+    /// Attempts a scheduler evaluation without blocking the async runtime behind an active theme apply.
+    pub fn try_evaluate_auto_switch_tick(
+        &self,
+        force: bool,
+    ) -> Option<Result<(bool, AppFullSnapshot), WinThemeError>> {
+        self.appearance_transition_gate.try_run(|| {
+            self.evaluate_auto_switch_tick_internal(force)
+        })
+    }
+
+    fn evaluate_auto_switch_tick_internal(
+        &self,
+        force: bool,
+    ) -> Result<(bool, AppFullSnapshot), WinThemeError> {
         let mut live = read_live_now();
         let (config, manual_override) = {
             let mut guard = self
@@ -723,6 +758,10 @@ impl AppContainer {
     }
 
     pub fn rollback_last_snapshot(&self) -> Result<AppFullSnapshot, WinThemeError> {
+        self.with_appearance_transition(|| self.rollback_last_snapshot_internal())
+    }
+
+    fn rollback_last_snapshot_internal(&self) -> Result<AppFullSnapshot, WinThemeError> {
         let snapshot = {
             let guard = self
                 .inner
@@ -779,7 +818,7 @@ impl AppContainer {
             return Ok(());
         }
         if let Some(custom_id) = trimmed.strip_prefix("custom:") {
-            let _ = self.apply_custom_theme(custom_id, Some(phase))?;
+            let _ = self.apply_custom_theme_internal(custom_id, Some(phase))?;
             return Ok(());
         }
         let _ = self.switch_quick_mode_internal(phase, false)?;
@@ -1072,6 +1111,10 @@ impl AppContainer {
         if let Ok(mut guard) = self.inner.lock() {
             guard.last_auto_event_message = message.to_string();
         }
+    }
+
+    fn with_appearance_transition<T>(&self, operation: impl FnOnce() -> T) -> T {
+        self.appearance_transition_gate.run(operation)
     }
 }
 
